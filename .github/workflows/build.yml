@@ -1,0 +1,42 @@
+name: Build CloudStream Plugins
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: JDK 17 kur
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+          cache: "gradle"
+
+      - name: Gradle derlemesini çalıştır
+        run: chmod +x gradlew && ./gradlew make makePluginsJson
+
+      - name: Çıktıları builds dalına aktar
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          mkdir -p /tmp/cs-build
+          find . -name "*.cs3" -o -name "plugins.json" | while read -r f; do
+            cp "$f" /tmp/cs-build/
+          done
+          git checkout -B builds || git checkout builds
+          git rm -rf . 2>/dev/null || true
+          cp -r /tmp/cs-build/* .
+          git add .
+          git commit -m "Build CloudStream plugins" || exit 0
+          git push -f origin builds
