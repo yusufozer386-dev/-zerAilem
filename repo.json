@@ -1,0 +1,8 @@
+{
+  "name": "OzerAilem CloudStream Depo",
+  "description": "Kişisel CloudStream eklenti deposu",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/yusufozer386-dev/-zerAilem/builds/plugins.json"
+  ]
+}
