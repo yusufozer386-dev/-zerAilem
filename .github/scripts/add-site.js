@@ -1,3 +1,5 @@
+const fs = require("fs");
+const path = require("path");
 const moduleGradlePath = path.join(moduleDir, "build.gradle.kts");
 let nextVersion = 1;
 
