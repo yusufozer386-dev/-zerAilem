@@ -11,5 +11,6 @@ class DepoAnaPlugin : Plugin() {
         registerMainAPI(AcikSinemaArsiviProvider())
         registerMainAPI(YusufTvProvider())
         registerMainAPI(YousufeProvider())
+        registerMainAPI(FilmciabiProvider())
     }
 }

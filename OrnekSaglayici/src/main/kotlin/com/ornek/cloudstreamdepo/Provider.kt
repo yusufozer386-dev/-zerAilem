@@ -262,3 +262,83 @@ class YousufeProvider : OrtakSaglayiciBase() {
         return true
     }
 }
+/**
+ * Sağlayıcı: FilmciAbi
+ * Kaynak URL: https://infilmizle.com
+ */
+class FilmciabiProvider : OrtakSaglayiciBase() {
+    override var mainUrl = "https://infilmizle.com"
+    override var name = "FilmciAbi"
+    override var lang = "tr"
+    override val hasMainPage = true
+    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
+
+    override val mainPage = mainPageOf(
+        "$mainUrl/filmler?sayfa=" to "Filmler",
+        "$mainUrl/diziler?sayfa=" to "Diziler"
+    )
+
+    override suspend fun getMainPage(
+        page: Int,
+        request: MainPageRequest
+    ): HomePageResponse {
+        val document = app.get("${request.data}$page", headers = defaultHeaders).document
+        val items = document.select("div.movie-card, article.item").mapNotNull { el ->
+            el.toSearchResult()
+        }
+        return newHomePageResponse(
+            list = listOf(HomePageList(request.name, items)),
+            hasNext = items.isNotEmpty()
+        )
+    }
+
+    private fun Element.toSearchResult(): SearchResponse? {
+        val title = cleanText(this.selectFirst("h3.title, .entry-title")?.text()) ?: return null
+        val href = resolveUrl(this.selectFirst("a")?.attr("href")) ?: return null
+        val poster = resolveUrl(this.selectFirst("img")?.attr("src"))
+
+        return newMovieSearchResponse(title, href, TvType.Movie) {
+            this.posterUrl = poster
+        }
+    }
+
+    override suspend fun search(query: String): List<SearchResponse> {
+        val document = app.get("$mainUrl/ara?q=$query", headers = defaultHeaders).document
+        return document.select("div.movie-card, article.item").mapNotNull { it.toSearchResult() }
+    }
+
+    override suspend fun load(url: String): LoadResponse {
+        val document = app.get(url, headers = defaultHeaders).document
+        val title = cleanText(document.selectFirst("h1")?.text()) ?: "İsimsiz İçerik"
+        val plot = cleanText(document.selectFirst("p.plot, .description, .ozet")?.text())
+        val poster = resolveUrl(document.selectFirst("img.poster, .poster img")?.attr("src"))
+
+        return newMovieLoadResponse(title, url, TvType.Movie, url) {
+            this.posterUrl = poster
+            this.plot = plot
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val document = app.get(data, headers = defaultHeaders).document
+        val rawStream = document.selectFirst("video source, iframe")?.attr("src") ?: return false
+        val streamUrl = resolveUrl(rawStream) ?: return false
+
+        callback(
+            newExtractorLink(
+                source = this.name,
+                name = this.name,
+                url = streamUrl
+            ) {
+                this.referer = "$mainUrl/"
+                this.quality = Qualities.Unknown.value
+            }
+        )
+        return true
+    }
+}
