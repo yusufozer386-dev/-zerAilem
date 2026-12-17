@@ -168,8 +168,8 @@ class FilmciabiProvider : MainAPI() {
                 RegexOption.IGNORE_CASE
             ),
             additionalUrls = emptyList(),
-            useOkhttp = false,
-            timeout = 9_000L
+            useOkhttp = true,
+            timeout = 6_000L
         )
 
         for (embedUrl in embeds) {
