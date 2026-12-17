@@ -1,7 +1,7 @@
 // Yeni sürümlerde tam sayı değeri artırın
-version = 1
+version = 2
 
-version = 1
+version = 2
 
 cloudstream {
     description = "FilmciAbi sağlayıcı eklentisi"
