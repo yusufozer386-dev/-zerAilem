@@ -1,5 +1,5 @@
 // Yeni sürümlerde tam sayı değeri artırın
-version = 1
+version = 1.1
 
 cloudstream {
     description = "Açık Sinema Arşivi ve Yusuf Tv sağlayıcılarını içeren eklenti"
