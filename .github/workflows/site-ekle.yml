@@ -37,7 +37,7 @@ jobs:
       - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: Sağlayıcıyı Provider.kt ve Plugin.kt dosyalarına ekle
+      - name: Site için ayrı klasör ve eklenti dosyaları oluştur
         uses: actions/github-script@v7
         env:
           SITE_ADI: ${{ inputs.site_adi }}
@@ -48,8 +48,7 @@ jobs:
         with:
           script: |
             const fs = require("fs");
-            const providerPath = "OrnekSaglayici/src/main/kotlin/com/ornek/cloudstreamdepo/Provider.kt";
-            const pluginPath = "OrnekSaglayici/src/main/kotlin/com/ornek/cloudstreamdepo/Plugin.kt";
+            const path = require("path");
 
             const rawName = (process.env.SITE_ADI || "").trim();
             const cleanUrl = (process.env.SITE_URL || "").trim().replace(/\/+$/, "");
@@ -58,18 +57,79 @@ jobs:
             const streamSel = (process.env.VIDEO_SECICI || "video source, iframe").trim();
 
             const words = rawName.replace(/[^a-zA-Z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
-            let className = words.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join("") || "YeniSite";
-            if (!className.endsWith("Provider")) {
-              className += "Provider";
+            const pascalBase = words.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join("") || "YeniSite";
+            const moduleDir = pascalBase;
+            const className = pascalBase.endsWith("Provider") ? pascalBase : `${pascalBase}Provider`;
+            const pkgName = `com.zerAilem.${pascalBase.toLowerCase()}`;
+            const pkgPath = path.join(moduleDir, "src/main/kotlin", ...pkgName.split("."));
+
+            if (fs.existsSync(moduleDir)) {
+              console.log(`${moduleDir} klasörü zaten mevcut, üzerine yazılıyor.`);
             }
 
-            const block = [
+            fs.mkdirSync(pkgPath, { recursive: true });
+
+            // Modül build.gradle.kts (mevcut OrnekSaglayici build.gradle.kts varsa ondan kopyala)
+            const refGradlePath = "OrnekSaglayici/build.gradle.kts";
+            let moduleGradleContent = "";
+            if (fs.existsSync(refGradlePath)) {
+              moduleGradleContent = fs.readFileSync(refGradlePath, "utf8");
+            } else {
+              moduleGradleContent = [
+                "plugins {",
+                "    id(\"com.android.library\")",
+                "    id(\"org.jetbrains.kotlin.android\")",
+                "}",
+                "",
+                "android {",
+                "    namespace = \"" + pkgName + "\"",
+                "    compileSdk = 34",
+                "    defaultConfig {",
+                "        minSdk = 21",
+                "    }",
+                "    compileOptions {",
+                "        sourceCompatibility = JavaVersion.VERSION_17",
+                "        targetCompatibility = JavaVersion.VERSION_17",
+                "    }",
+                "    kotlinOptions {",
+                "        jvmTarget = \"17\"",
+                "    }",
+                "}",
+                "",
+                "dependencies {",
+                "    implementation(\"com.lagradost:cloudstream3:pre-release\")",
+                "}"
+              ].join("\n") + "\n";
+            }
+            fs.writeFileSync(path.join(moduleDir, "build.gradle.kts"), moduleGradleContent, "utf8");
+
+            // Plugin.kt
+            const pluginContent = [
+              "package " + pkgName,
               "",
-              "/**",
-              " * Sağlayıcı: " + rawName,
-              " * Kaynak URL: " + cleanUrl,
-              " */",
-              "class " + className + " : OrtakSaglayiciBase() {",
+              "import android.content.Context",
+              "import com.lagradost.cloudstream3.plugins.CloudstreamPlugin",
+              "import com.lagradost.cloudstream3.plugins.Plugin",
+              "",
+              "@CloudstreamPlugin",
+              "class " + pascalBase + "Plugin : Plugin() {",
+              "    override fun load(context: Context) {",
+              "        registerMainAPI(" + className + "())",
+              "    }",
+              "}",
+              ""
+            ].join("\n");
+            fs.writeFileSync(path.join(pkgPath, "Plugin.kt"), pluginContent, "utf8");
+
+            // Provider.kt
+            const providerContent = [
+              "package " + pkgName,
+              "",
+              "import com.lagradost.cloudstream3.*",
+              "import com.lagradost.cloudstream3.utils.*",
+              "import org.jsoup.nodes.Element",
+              "",
+              "class " + className + " : MainAPI() {",
               "    override var mainUrl = \"" + cleanUrl + "\"",
               "    override var name = \"" + rawName + "\"",
               "    override var lang = \"tr\"",
@@ -85,7 +145,7 @@ jobs:
               "        page: Int,",
               "        request: MainPageRequest",
               "    ): HomePageResponse {",
-              "        val document = app.get(\"${request.data}$page\", headers = defaultHeaders).document",
+              "        val document = app.get(\"${request.data}$page\").document",
               "        val items = document.select(\"" + cardSel + "\").mapNotNull { el ->",
               "            el.toSearchResult()",
               "        }",
@@ -96,86 +156,12 @@ jobs:
               "    }",
               "",
               "    private fun Element.toSearchResult(): SearchResponse? {",
-              "        val title = cleanText(this.selectFirst(\"" + titleSel + "\")?.text()) ?: return null",
-              "        val href = resolveUrl(this.selectFirst(\"a\")?.attr(\"href\")) ?: return null",
-              "        val poster = resolveUrl(this.selectFirst(\"img\")?.attr(\"src\"))",
+              "        val title = this.selectFirst(\"" + titleSel + "\")?.text()?.trim()",
+              "        if (title.isNullOrEmpty()) return null",
+              "        val hrefRaw = this.selectFirst(\"a\")?.attr(\"href\")?.trim()",
+              "        if (hrefRaw.isNullOrEmpty()) return null",
+              "        val href = fixUrl(hrefRaw)",
+              "        val posterRaw = this.selectFirst(\"img\")?.attr(\"src\")?.trim()",
+              "        val poster = if (!posterRaw.isNullOrEmpty()) fixUrl(posterRaw) else null",
               "",
-              "        return newMovieSearchResponse(title, href, TvType.Movie) {",
-              "            this.posterUrl = poster",
-              "        }",
-              "    }",
-              "",
-              "    override suspend fun search(query: String): List<SearchResponse> {",
-              "        val document = app.get(\"$mainUrl/ara?q=$query\", headers = defaultHeaders).document",
-              "        return document.select(\"" + cardSel + "\").mapNotNull { it.toSearchResult() }",
-              "    }",
-              "",
-              "    override suspend fun load(url: String): LoadResponse {",
-              "        val document = app.get(url, headers = defaultHeaders).document",
-              "        val title = cleanText(document.selectFirst(\"h1\")?.text()) ?: \"İsimsiz İçerik\"",
-              "        val plot = cleanText(document.selectFirst(\"p.plot, .description, .ozet\")?.text())",
-              "        val poster = resolveUrl(document.selectFirst(\"img.poster, .poster img\")?.attr(\"src\"))",
-              "",
-              "        return newMovieLoadResponse(title, url, TvType.Movie, url) {",
-              "            this.posterUrl = poster",
-              "            this.plot = plot",
-              "        }",
-              "    }",
-              "",
-              "    override suspend fun loadLinks(",
-              "        data: String,",
-              "        isCasting: Boolean,",
-              "        subtitleCallback: (SubtitleFile) -> Unit,",
-              "        callback: (ExtractorLink) -> Unit",
-              "    ): Boolean {",
-              "        val document = app.get(data, headers = defaultHeaders).document",
-              "        val rawStream = document.selectFirst(\"" + streamSel + "\")?.attr(\"src\") ?: return false",
-              "        val streamUrl = resolveUrl(rawStream) ?: return false",
-              "",
-              "        callback(",
-              "            newExtractorLink(",
-              "                source = this.name,",
-              "                name = this.name,",
-              "                url = streamUrl",
-              "            ) {",
-              "                this.referer = \"$mainUrl/\"",
-              "                this.quality = Qualities.Unknown.value",
-              "            }",
-              "        )",
-              "        return true",
-              "    }",
-              "}"
-            ].join("\n");
-
-            let providerCode = fs.readFileSync(providerPath, "utf8");
-            if (!providerCode.includes("class " + className)) {
-              providerCode = providerCode.trimEnd() + block + "\n";
-              fs.writeFileSync(providerPath, providerCode, "utf8");
-            }
-
-            if (fs.existsSync(pluginPath)) {
-              let pluginCode = fs.readFileSync(pluginPath, "utf8");
-              const regLine = "        registerMainAPI(" + className + "())";
-              if (!pluginCode.includes("registerMainAPI(" + className + "())")) {
-                const lines = pluginCode.split(/\r?\n/);
-                let lastIdx = -1;
-                for (let i = 0; i < lines.length; i++) {
-                  if (lines[i].includes("registerMainAPI(")) {
-                    lastIdx = i;
-                  }
-                }
-                if (lastIdx !== -1) {
-                  lines.splice(lastIdx + 1, 0, regLine);
-                  fs.writeFileSync(pluginPath, lines.join("\n"), "utf8");
-                }
-              }
-            }
-
-      - name: Değişiklikleri main dalına gönder
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "feat: ${{ inputs.site_adi }} eklendi" || exit 0
-          git pull --rebase origin main
-          git push
+              "        return newMovie
