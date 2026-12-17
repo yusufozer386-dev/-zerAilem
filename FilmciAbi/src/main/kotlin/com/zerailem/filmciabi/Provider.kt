@@ -1,5 +1,6 @@
 package com.zerailem.filmciabi
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
@@ -151,6 +152,20 @@ class FilmciabiProvider : MainAPI() {
         return true
     }
 
+    private fun decodeBase64Matches(text: String): List<String> {
+        val decoded = mutableListOf<String>()
+        Regex("""[A-Za-z0-9+/=]{24,}""").findAll(text).forEach { match ->
+            runCatching {
+                val bytes = Base64.decode(match.value, Base64.DEFAULT)
+                val str = String(bytes, Charsets.UTF_8)
+                if (str.contains("http") || str.contains(".m3u8") || str.contains(".mp4")) {
+                    decoded.add(str)
+                }
+            }
+        }
+        return decoded
+    }
+
     private suspend fun scanEmbedPage(
         embedUrl: String,
         refererUrl: String,
@@ -170,6 +185,17 @@ class FilmciabiProvider : MainAPI() {
         }.getOrNull() ?: return false
 
         val body = response.text
+        val unpacked = runCatching { getAndUnpack(body) }.getOrNull().orEmpty()
+        val combinedText = buildString {
+            append(body)
+            append("\n")
+            append(unpacked)
+            decodeBase64Matches(body).forEach {
+                append("\n")
+                append(it)
+            }
+        }
+
         val doc = response.document
 
         // 1. Doğrudan medya akışı (.m3u8 / .mp4 / .mpd)
@@ -177,7 +203,7 @@ class FilmciabiProvider : MainAPI() {
             """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4|mkv|webm|mpd)[^\s"'<>\\)\]]*""",
             RegexOption.IGNORE_CASE
         )
-        for (match in mediaRegex.findAll(body)) {
+        for (match in mediaRegex.findAll(combinedText)) {
             if (addDirectStream(match.value, embedUrl, "${this.name} Kaynak", callback)) {
                 found = true
             }
@@ -201,7 +227,7 @@ class FilmciabiProvider : MainAPI() {
             """https?://[^\s"'<>\\)\]]+(?:/embed/|/player/|/e/|player\.php|embed\.php)[^\s"'<>\\)\]]*""",
             RegexOption.IGNORE_CASE
         )
-        for (match in embedRegex.findAll(body)) {
+        for (match in embedRegex.findAll(combinedText)) {
             val fixed = fixUrlNull(match.value.replace("\\/", "/"))
             if (fixed != null) nextUrls.add(fixed)
         }
