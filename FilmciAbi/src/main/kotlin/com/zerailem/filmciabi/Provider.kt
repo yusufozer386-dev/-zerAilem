@@ -130,9 +130,10 @@ class FilmciabiProvider : MainAPI() {
 
             callback(
                 newExtractorLink(
-                    source = this.name,
-                    name = "${this.name} Kaynak",
-                    url = fixedUrl
+                    this.name,
+                    "${this.name} Kaynak",
+                    fixedUrl,
+                    INFER_TYPE
                 ) {
                     this.referer = "$mainUrl/"
                     this.quality = Qualities.Unknown.value
