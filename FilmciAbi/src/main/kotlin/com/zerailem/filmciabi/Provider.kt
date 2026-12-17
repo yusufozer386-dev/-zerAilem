@@ -111,6 +111,31 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
+    private fun looksLikeStream(url: String, embedUrl: String): Boolean {
+        if (url.isBlank() || url == embedUrl) return false
+        val lower = url.lowercase()
+        if (
+            lower.endsWith(".js") ||
+            lower.endsWith(".css") ||
+            lower.endsWith(".png") ||
+            lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") ||
+            lower.endsWith(".webp") ||
+            lower.endsWith(".gif") ||
+            lower.endsWith(".woff") ||
+            lower.endsWith(".woff2")
+        ) return false
+
+        return lower.contains(".m3u8") ||
+            lower.contains(".mp4") ||
+            lower.contains(".mkv") ||
+            lower.contains(".webm") ||
+            lower.contains(".mpd") ||
+            lower.contains("m3u8") ||
+            lower.contains("playlist") ||
+            lower.contains("manifest")
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -138,10 +163,13 @@ class FilmciabiProvider : MainAPI() {
         }
 
         val resolver = WebViewResolver(
-            interceptUrl = Regex(""".*\.(?:m3u8|mp4|mkv|webm|mpd)(?:\?.*)?$""", RegexOption.IGNORE_CASE),
+            interceptUrl = Regex(
+                """.*(?:\.m3u8|\.mp4|\.mkv|\.webm|\.mpd|m3u8|playlist|manifest).*""",
+                RegexOption.IGNORE_CASE
+            ),
             additionalUrls = emptyList(),
             useOkhttp = false,
-            timeout = 15_000L
+            timeout = 9_000L
         )
 
         for (embedUrl in embeds) {
@@ -166,20 +194,14 @@ class FilmciabiProvider : MainAPI() {
                 )
             }.getOrNull()
 
-            val streamUrl = intercepted?.url
-            if (
-                !streamUrl.isNullOrBlank() &&
-                streamUrl != embedUrl &&
-                (streamUrl.contains(".m3u8", ignoreCase = true) ||
-                    streamUrl.contains(".mp4", ignoreCase = true) ||
-                    streamUrl.contains(".mpd", ignoreCase = true))
-            ) {
+            val streamUrl = intercepted?.url.orEmpty()
+            if (looksLikeStream(streamUrl, embedUrl)) {
                 callback(
                     newExtractorLink(
                         source = this.name,
                         name = "${this.name} Kaynak",
                         url = streamUrl,
-                        type = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+                        type = if (streamUrl.contains("m3u8", ignoreCase = true)) {
                             ExtractorLinkType.M3U8
                         } else {
                             INFER_TYPE
