@@ -24,21 +24,61 @@ class FilmciabiProvider : MainAPI() {
         "$mainUrl/diziler/" to "Diziler"
     )
 
+    private fun buildPageUrl(baseUrl: String, page: Int): String {
+        val cleanBase = baseUrl.trimEnd('/')
+        if (cleanBase == mainUrl.trimEnd('/')) {
+            return if (page <= 1) "$mainUrl/" else "$mainUrl/page/$page/"
+        }
+        return if (page <= 1) "$cleanBase/" else "$cleanBase/page/$page/"
+    }
+
+    private fun extractCards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+        val primary = doc.select(
+            "div.movie-box, div.film-box, div.movie-card, div.poster-item, div.poster, div.film, article"
+        ).mapNotNull { it.toSearchResult() }
+            .distinctBy { it.url }
+
+        if (primary.isNotEmpty()) return primary
+
+        // Yedek tarama: içinde görsel olan ve ana siteye giden bağlantıları topla
+        return doc.select("a[href]")
+            .filter { a ->
+                val href = fixUrlNull(a.attr("href")) ?: return@filter false
+                val hasImg = a.selectFirst("img") != null || a.parent()?.selectFirst("img") != null
+                hasImg &&
+                    href.startsWith(mainUrl, ignoreCase = true) &&
+                    href.trimEnd('/') != mainUrl.trimEnd('/') &&
+                    !href.contains("/kategori", ignoreCase = true) &&
+                    !href.contains("/dil", ignoreCase = true) &&
+                    !href.contains("/yil", ignoreCase = true) &&
+                    !href.contains("/etiket", ignoreCase = true) &&
+                    !href.contains("/oyuncu", ignoreCase = true)
+            }
+            .mapNotNull { a ->
+                val container = a.parent()?.takeIf { it.select("a[href]").size <= 3 } ?: a
+                container.toSearchResult()
+            }
+            .distinctBy { it.url }
+    }
+
     override suspend fun getMainPage(
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val base = request.data.trimEnd('/')
-        val url = if (page <= 1) {
-            if (base == mainUrl) "$mainUrl/" else "$base/"
-        } else {
-            "$base/page/$page/"
-        }
+        val targetUrl = buildPageUrl(request.data, page)
+        var doc = runCatching {
+            app.get(targetUrl, referer = "$mainUrl/", headers = headers).document
+        }.getOrNull()
 
-        val doc = app.get(url, referer = "$mainUrl/", headers = headers).document
-        val items = doc.select("div.movie-box, div.film-box, div.movie-card, div.poster-item, article")
-            .mapNotNull { it.toSearchResult() }
-            .distinctBy { it.url }
+        var items = doc?.let { extractCards(it) }.orEmpty()
+
+        // Alt kategori/sayfa boş veya erişilemez dönerse ana sayfadan yedek çek
+        if (items.isEmpty() && page <= 1 && request.data.trimEnd('/') != mainUrl.trimEnd('/')) {
+            doc = runCatching {
+                app.get("$mainUrl/", referer = "$mainUrl/", headers = headers).document
+            }.getOrNull()
+            items = doc?.let { extractCards(it) }.orEmpty()
+        }
 
         return newHomePageResponse(
             list = listOf(HomePageList(request.name, items)),
@@ -49,17 +89,19 @@ class FilmciabiProvider : MainAPI() {
     private fun Element.toSearchResult(): SearchResponse? {
         val link = this.selectFirst("a[href]") ?: return null
         val href = fixUrlNull(link.attr("href")) ?: return null
-        if (href == "$mainUrl/" || href == mainUrl) return null
+        if (href.trimEnd('/') == mainUrl.trimEnd('/')) return null
 
         val img = this.selectFirst("img")
-        val title = this.selectFirst(".film-ismi, .movie-title, .title, h2, h3")
+        val title = this.selectFirst(".film-ismi, .movie-title, .title, h2, h3, h4")
             ?.text()?.trim()?.ifEmpty { null }
             ?: img?.attr("alt")?.trim()?.ifEmpty { null }
             ?: link.attr("title")?.trim()?.ifEmpty { null }
+            ?: link.text().trim().ifEmpty { null }
             ?: return null
 
         val posterRaw = img?.attr("data-src")?.trim()?.ifEmpty { null }
             ?: img?.attr("data-lazy-src")?.trim()?.ifEmpty { null }
+            ?: img?.attr("data-original")?.trim()?.ifEmpty { null }
             ?: img?.attr("src")?.trim()?.ifEmpty { null }
         val poster = fixUrlNull(posterRaw)
 
@@ -80,11 +122,11 @@ class FilmciabiProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val doc = app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/", headers = headers).document
+        val doc = runCatching {
+            app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/", headers = headers).document
+        }.getOrNull() ?: return emptyList()
 
-        return doc.select("div.movie-box, div.film-box, div.movie-card, div.poster-item, article")
-            .mapNotNull { it.toSearchResult() }
-            .distinctBy { it.url }
+        return extractCards(doc)
     }
 
     override suspend fun load(url: String): LoadResponse {
@@ -99,6 +141,7 @@ class FilmciabiProvider : MainAPI() {
         val img = doc.selectFirst("div.film-afis img, .poster img, img.lazy, img")
         val posterRaw = img?.attr("data-src")?.trim()?.ifEmpty { null }
             ?: img?.attr("data-lazy-src")?.trim()?.ifEmpty { null }
+            ?: img?.attr("data-original")?.trim()?.ifEmpty { null }
             ?: img?.attr("src")?.trim()?.ifEmpty { null }
         val poster = fixUrlNull(posterRaw)
 
@@ -144,7 +187,11 @@ class FilmciabiProvider : MainAPI() {
                     .replace("\\/", "/")
                     .replace("&amp;", "&")
                     .trimEnd(',', ';', '"', '\'', ')', ']')
-                if (isDirectPlayable(cleaned) || cleaned.contains("/embed/", ignoreCase = true) || cleaned.contains("/player/", ignoreCase = true)) {
+                if (
+                    isDirectPlayable(cleaned) ||
+                    cleaned.contains("/embed/", ignoreCase = true) ||
+                    cleaned.contains("/player/", ignoreCase = true)
+                ) {
                     fixUrlNull(cleaned)?.let { candidates.add(it) }
                 }
             }
