@@ -30,13 +30,12 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          rm -rf /tmp/cs-build
           mkdir -p /tmp/cs-build
-          find . -name "*.cs3" -o -name "plugins.json" | while read -r f; do
-            cp "$f" /tmp/cs-build/
-          done
-          git checkout -B builds || git checkout builds
+          find . -maxdepth 4 \( -name "*.cs3" -o -name "plugins.json" \) -exec cp -f {} /tmp/cs-build/ \;
+          git checkout -B builds
           git rm -rf . 2>/dev/null || true
-          cp -r /tmp/cs-build/* .
+          cp -r /tmp/cs-build/. .
           git add .
           git commit -m "Build CloudStream plugins" || exit 0
           git push -f origin builds
