@@ -10,5 +10,6 @@ class DepoAnaPlugin : Plugin() {
         // Eklenen tüm sağlayıcılar otomatik olarak kaydedilir (2 kaynak)
         registerMainAPI(AcikSinemaArsiviProvider())
         registerMainAPI(YusufTvProvider())
+        registerMainAPI(YousufeProvider())
     }
 }
