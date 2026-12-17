@@ -160,18 +160,16 @@ class FilmciabiProvider : MainAPI() {
             return false
         }
 
-        val isHls = clean.contains(".m3u8", ignoreCase = true)
         callback(
             newExtractorLink(
                 source = this.name,
                 name = title,
                 url = clean,
-                type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                type = INFER_TYPE
             ) {
                 this.referer = referer
                 this.headers = mapOf(
                     "Referer" to referer,
-                    "Origin" to referer.substringBefore("/", referer),
                     "User-Agent" to headers["User-Agent"].orEmpty()
                 )
                 this.quality = Qualities.Unknown.value
@@ -254,32 +252,6 @@ class FilmciabiProvider : MainAPI() {
         )
         for (m in subEmbedRegex.findAll(fullScan)) {
             fixUrlNull(m.value.replace("\\/", "/"))?.let { children.add(it) }
-        }
-
-        val embedId = embedUrl.substringAfterLast("/").substringBefore("?").trim()
-        if (embedId.isNotEmpty() && embedUrl.contains("hotstream", ignoreCase = true)) {
-            val baseOrigin = embedUrl.substringBefore("/embed/")
-            val endpoints = listOf(
-                "$baseOrigin/ajax/embed",
-                "$baseOrigin/api/source/$embedId",
-                "$baseOrigin/player/index.php?data=$embedId"
-            )
-            for (endpoint in endpoints) {
-                val postText = runCatching {
-                    app.post(
-                        endpoint,
-                        data = mapOf("id" to embedId, "hash" to embedId, "r" to referer),
-                        referer = embedUrl,
-                        headers = headers + mapOf("X-Requested-With" to "XMLHttpRequest")
-                    ).text
-                }.getOrNull().orEmpty()
-
-                for (m in streamRegex.findAll(postText)) {
-                    if (sendStream(m.value, embedUrl, "${this.name} Sunucu", callback)) {
-                        ok = true
-                    }
-                }
-            }
         }
 
         for (child in children) {
