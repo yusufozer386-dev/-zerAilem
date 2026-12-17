@@ -3,6 +3,7 @@ package com.ornek.cloudstreamdepo
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 
 /**
@@ -88,13 +89,14 @@ class AcikSinemaArsiviProvider : OrtakSaglayiciBase() {
         val streamUrl = resolveUrl(rawStream) ?: return false
 
         callback(
-            ExtractorLink(
+            newExtractorLink(
                 source = this.name,
                 name = this.name,
                 url = streamUrl,
-                referer = "$mainUrl/",
-                quality = Qualities.Unknown.value
-            )
+                referer = "$mainUrl/"
+            ) {
+                this.quality = Qualities.Unknown.value
+            }
         )
         return true
     }
@@ -168,13 +170,14 @@ class YusufTvProvider : OrtakSaglayiciBase() {
         val streamUrl = resolveUrl(rawStream) ?: return false
 
         callback(
-            ExtractorLink(
+            newExtractorLink(
                 source = this.name,
                 name = this.name,
                 url = streamUrl,
-                referer = "$mainUrl/",
-                quality = Qualities.Unknown.value
-            )
+                referer = "$mainUrl/"
+            ) {
+                this.quality = Qualities.Unknown.value
+            }
         )
         return true
     }
