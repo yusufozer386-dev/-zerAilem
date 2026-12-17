@@ -110,19 +110,31 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
-    private suspend fun addStreamLink(
+    private fun isDirectStreamUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("/embed/") || lower.contains("/player/") || lower.contains("embed.php") || lower.contains("player.php")) {
+            return false
+        }
+        return lower.contains(".m3u8") ||
+            lower.contains(".mp4") ||
+            lower.contains(".mkv") ||
+            lower.contains(".webm") ||
+            lower.contains(".mpd")
+    }
+
+    private suspend fun addDirectStream(
         streamUrl: String,
         refererUrl: String,
         label: String,
         callback: (ExtractorLink) -> Unit
-    ) {
+    ): Boolean {
         val cleaned = streamUrl
             .replace("\\/", "/")
             .replace("&amp;", "&")
             .trim()
-            .trimEnd(',', ';', '"', '\'', ')')
+            .trimEnd(',', ';', '"', '\'', ')', ']')
 
-        if (cleaned.isBlank() || !cleaned.startsWith("http")) return
+        if (!cleaned.startsWith("http") || !isDirectStreamUrl(cleaned)) return false
 
         val isM3u8 = cleaned.contains(".m3u8", ignoreCase = true)
         callback(
@@ -136,6 +148,7 @@ class FilmciabiProvider : MainAPI() {
                 this.quality = Qualities.Unknown.value
             }
         )
+        return true
     }
 
     private suspend fun scanEmbedPage(
@@ -149,39 +162,33 @@ class FilmciabiProvider : MainAPI() {
         var found = false
 
         val response = runCatching {
-            app.get(embedUrl, referer = refererUrl, headers = defaultHeaders)
+            app.get(
+                embedUrl,
+                referer = refererUrl,
+                headers = defaultHeaders + mapOf("Referer" to refererUrl)
+            )
         }.getOrNull() ?: return false
 
         val body = response.text
         val doc = response.document
 
-        // 1. Doğrudan .m3u8 veya .mp4 linkleri
+        // 1. Doğrudan medya akışı (.m3u8 / .mp4 / .mpd)
         val mediaRegex = Regex(
-            """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4)[^\s"'<>\\)\]]*""",
+            """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4|mkv|webm|mpd)[^\s"'<>\\)\]]*""",
             RegexOption.IGNORE_CASE
         )
         for (match in mediaRegex.findAll(body)) {
-            addStreamLink(match.value, embedUrl, "${this.name} Kaynak", callback)
-            found = true
+            if (addDirectStream(match.value, embedUrl, "${this.name} Kaynak", callback)) {
+                found = true
+            }
         }
 
-        // 2. JSON / JS içinde file, src, url veya hls geçen alanlar
-        val jsonUrlRegex = Regex(
-            """(?:file|src|url|hls|stream|source)\s*[:=]\s*["'](https?://[^"'\s<>\\]+(?:\.m3u8|\.mp4|playlist|master|stream)[^"'\s<>\\]*)["']""",
-            RegexOption.IGNORE_CASE
-        )
-        for (match in jsonUrlRegex.findAll(body)) {
-            val candidate = match.groupValues.getOrNull(1) ?: continue
-            addStreamLink(candidate, embedUrl, "${this.name} Akış", callback)
-            found = true
-        }
-
-        // 3. Yerleşik extractor denemesi
+        // 2. Yerleşik extractor denemesi
         if (runCatching { loadExtractor(embedUrl, refererUrl, subtitleCallback, callback) }.getOrDefault(false)) {
             found = true
         }
 
-        // 4. İç içe iframe veya player URL'leri varsa onları da tara
+        // 3. İç içe iframe veya player URL'leri
         val nextUrls = linkedSetOf<String>()
         doc.select("iframe[src], iframe[data-src], source[src], video[src]").forEach { el ->
             val raw = listOf("data-src", "src")
