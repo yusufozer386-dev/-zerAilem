@@ -106,4 +106,141 @@ class FilmciabiProvider : MainAPI() {
         val poster = fixUrlNull(posterRaw)
 
         return newMovieLoadResponse(title, url, TvType.Movie, url) {
-            this.posterUrl
+            this.posterUrl = poster
+            this.plot = plot
+        }
+    }
+
+    private fun isDirectMedia(url: String): Boolean {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return false
+        }
+        if (
+            lower.contains("/embed/") ||
+            lower.contains("/player/") ||
+            lower.contains("embed.php") ||
+            lower.contains("player.php") ||
+            lower.contains(".js") ||
+            lower.contains(".css") ||
+            lower.contains(".jpg") ||
+            lower.contains(".jpeg") ||
+            lower.contains(".png") ||
+            lower.contains(".webp") ||
+            lower.contains(".gif")
+        ) {
+            return false
+        }
+        return lower.contains(".m3u8") ||
+            lower.contains(".mp4") ||
+            lower.contains(".mkv") ||
+            lower.contains(".webm") ||
+            lower.contains(".mpd")
+    }
+
+    private fun decodeBase64Text(input: String): String {
+        val sb = StringBuilder()
+        val b64Regex = Regex("[A-Za-z0-9+/=]{24,}")
+        for (m in b64Regex.findAll(input)) {
+            runCatching {
+                val decoded = String(Base64.decode(m.value, Base64.DEFAULT), Charsets.UTF_8)
+                if (decoded.contains("http") || decoded.contains(".m3u8") || decoded.contains(".mp4")) {
+                    sb.append('\n').append(decoded)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val pageRes = app.get(data, referer = "$mainUrl/", headers = headers)
+        val pageDoc = pageRes.document
+        var found = false
+
+        val embeds = linkedSetOf<String>()
+        for (frame in pageDoc.select("div.filmalani iframe, div.video-container iframe, iframe")) {
+            val raw = listOf("data-src", "data-url", "data-embed", "src")
+                .mapNotNull { attr -> frame.attr(attr).trim().ifEmpty { null } }
+                .firstOrNull()
+            fixUrlNull(raw)?.let { embeds.add(it) }
+        }
+
+        val frameRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+(?:hotstream|embed|player)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in frameRegex.findAll(pageRes.text)) {
+            fixUrlNull(m.value.replace("\\/", "/"))?.let { embeds.add(it) }
+        }
+
+        val mediaRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4|mkv|webm|mpd)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
+        )
+        val emitted = mutableSetOf<String>()
+
+        for (embedUrl in embeds) {
+            if (
+                embedUrl.contains("facebook.com", ignoreCase = true) ||
+                embedUrl.contains("twitter.com", ignoreCase = true) ||
+                embedUrl.contains("youtube.com", ignoreCase = true)
+            ) {
+                continue
+            }
+
+            if (runCatching { loadExtractor(embedUrl, data, subtitleCallback, callback) }.getOrDefault(false)) {
+                found = true
+            }
+
+            val embedBody = runCatching {
+                app.get(embedUrl, referer = data, headers = headers).text
+            }.getOrNull().orEmpty()
+
+            if (embedBody.isBlank()) {
+                continue
+            }
+
+            val unpacked = runCatching { getAndUnpack(embedBody) }.getOrNull().orEmpty()
+            val decoded = decodeBase64Text("$embedBody\n$unpacked")
+            val combined = "$embedBody\n$unpacked\n$decoded"
+
+            for (match in mediaRegex.findAll(combined)) {
+                val cleanUrl = match.value
+                    .replace("\\/", "/")
+                    .replace("&amp;", "&")
+                    .trim()
+                    .trimEnd(',', ';', '"', '\'', ')', ']')
+
+                if (isDirectMedia(cleanUrl) && emitted.add(cleanUrl)) {
+                    callback(
+                        newExtractorLink(
+                            source = this.name,
+                            name = "${this.name} Kaynak",
+                            url = cleanUrl,
+                            type = if (cleanUrl.contains(".m3u8", ignoreCase = true)) {
+                                ExtractorLinkType.M3U8
+                            } else {
+                                INFER_TYPE
+                            }
+                        ) {
+                            this.referer = embedUrl
+                            this.headers = mapOf(
+                                "Referer" to embedUrl,
+                                "User-Agent" to headers["User-Agent"].orEmpty()
+                            )
+                            this.quality = Qualities.Unknown.value
+                        }
+                    )
+                    found = true
+                }
+            }
+        }
+
+        return found
+    }
+}
