@@ -29,9 +29,7 @@ class FilmciabiProvider : MainAPI() {
             "$base/page/$page/"
         }
 
-        val response = app.get(targetUrl, referer = "$mainUrl/")
-        val document = response.document
-
+        val document = app.get(targetUrl, referer = "$mainUrl/").document
         val items = document.select("div.movie-box, div.film-box, div.movie-card")
             .mapNotNull { it.toSearchResult() }
             .distinctBy { it.url }
@@ -143,66 +141,59 @@ class FilmciabiProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val response = app.get(data, referer = "$mainUrl/")
+        val response = app.get(
+            data,
+            referer = "$mainUrl/",
+            headers = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            )
+        )
         val document = response.document
         val htmlText = response.text
         var found = false
 
-        val candidateUrls = linkedSetOf<String>()
+        val links = linkedSetOf<String>()
 
-        // 1. iframe ve oynatıcı data-* öznitelikleri
-        document.select("iframe, [data-src], [data-url], [data-embed], [data-player]").forEach { el ->
-            val raw = listOf("data-src", "data-url", "data-embed", "data-player", "src")
-                .mapNotNull { attr -> el.attr(attr).trim().ifEmpty { null } }
-                .firstOrNull()
-            fixUrlNull(raw)?.let { candidateUrls.add(it) }
-        }
-
-        // 2. Doğrudan video / source etiketleri
-        document.select("video source, source[src], video[src]").forEach { el ->
-            val raw = el.attr("src").trim().ifEmpty { el.attr("data-src").trim() }
-            fixUrlNull(raw)?.let { fixed ->
-                if (fixed.contains(".m3u8", ignoreCase = true) || fixed.contains(".mp4", ignoreCase = true)) {
-                    callback(
-                        newExtractorLink(
-                            this.name,
-                            "${this.name} Kaynak",
-                            fixed,
-                            INFER_TYPE
-                        ) {
-                            this.referer = data
-                            this.quality = Qualities.Unknown.value
-                        }
-                    )
-                    found = true
-                } else {
-                    candidateUrls.add(fixed)
+        document.select("iframe, [data-src], [data-url], [data-embed], [data-player], [data-link]").forEach { el ->
+            listOf("data-src", "data-url", "data-embed", "data-player", "data-link", "src").forEach { attr ->
+                val raw = el.attr(attr).trim()
+                if (raw.isNotEmpty()) {
+                    fixUrlNull(raw)?.let { links.add(it) }
                 }
             }
         }
 
-        // 3. Ham HTML / script içindeki gömülü player ve stream adresleri
-        Regex("""https?://[^\s"'<>\\]+(?:\.m3u8|\.mp4|embed|player|stream|vid|video)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+        document.select("video source, source[src], video[src]").forEach { el ->
+            listOf("src", "data-src").forEach { attr ->
+                val raw = el.attr(attr).trim()
+                if (raw.isNotEmpty()) {
+                    fixUrlNull(raw)?.let { links.add(it) }
+                }
+            }
+        }
+
+        Regex("""https?://[^\s"'<>\\)]+(?:\.m3u8|\.mp4|embed|player|stream|source)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
             .findAll(htmlText)
             .forEach { match ->
-                val cleaned = match.value.replace("\\/", "/")
-                fixUrlNull(cleaned)?.let { candidateUrls.add(it) }
+                val clean = match.value.replace("\\/", "/").trimEnd(',', ';')
+                fixUrlNull(clean)?.let { links.add(it) }
             }
 
-        for (url in candidateUrls) {
-            if (url.contains("youtube.com", ignoreCase = true) ||
+        for (url in links) {
+            if (
+                url.contains("youtube.com", ignoreCase = true) ||
                 url.contains("youtu.be", ignoreCase = true) ||
                 url.contains("facebook.com", ignoreCase = true) ||
-                url.contains("google-analytics", ignoreCase = true) ||
-                url.contains("googletagmanager", ignoreCase = true) ||
-                url.contains("doubleclick", ignoreCase = true)
+                url.contains("google.com", ignoreCase = true) ||
+                url.contains("gstatic.com", ignoreCase = true) ||
+                url.contains("googletagmanager", ignoreCase = true)
             ) continue
 
             if (url.contains(".m3u8", ignoreCase = true) || url.contains(".mp4", ignoreCase = true)) {
                 callback(
                     newExtractorLink(
                         this.name,
-                        "${this.name} Stream",
+                        "${this.name} Video",
                         url,
                         INFER_TYPE
                     ) {
@@ -212,8 +203,8 @@ class FilmciabiProvider : MainAPI() {
                 )
                 found = true
             } else {
-                val extracted = loadExtractor(url, data, subtitleCallback, callback)
-                if (extracted) found = true
+                val ok = loadExtractor(url, data, subtitleCallback, callback)
+                if (ok) found = true
             }
         }
 
