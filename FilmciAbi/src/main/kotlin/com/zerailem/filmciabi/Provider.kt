@@ -1,7 +1,7 @@
 package com.zerailem.filmciabi
 
-import android.util.Base64
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
@@ -111,47 +111,6 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
-    private fun isDirectMedia(url: String): Boolean {
-        val lower = url.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-            return false
-        }
-        if (
-            lower.contains("/embed/") ||
-            lower.contains("/player/") ||
-            lower.contains("embed.php") ||
-            lower.contains("player.php") ||
-            lower.contains(".js") ||
-            lower.contains(".css") ||
-            lower.contains(".jpg") ||
-            lower.contains(".jpeg") ||
-            lower.contains(".png") ||
-            lower.contains(".webp") ||
-            lower.contains(".gif")
-        ) {
-            return false
-        }
-        return lower.contains(".m3u8") ||
-            lower.contains(".mp4") ||
-            lower.contains(".mkv") ||
-            lower.contains(".webm") ||
-            lower.contains(".mpd")
-    }
-
-    private fun decodeBase64Text(input: String): String {
-        val sb = StringBuilder()
-        val b64Regex = Regex("[A-Za-z0-9+/=]{24,}")
-        for (m in b64Regex.findAll(input)) {
-            runCatching {
-                val decoded = String(Base64.decode(m.value, Base64.DEFAULT), Charsets.UTF_8)
-                if (decoded.contains("http") || decoded.contains(".m3u8") || decoded.contains(".mp4")) {
-                    sb.append('\n').append(decoded)
-                }
-            }
-        }
-        return sb.toString()
-    }
-
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -178,11 +137,12 @@ class FilmciabiProvider : MainAPI() {
             fixUrlNull(m.value.replace("\\/", "/"))?.let { embeds.add(it) }
         }
 
-        val mediaRegex = Regex(
-            """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4|mkv|webm|mpd)[^\s"'<>\\)\]]*""",
-            RegexOption.IGNORE_CASE
+        val resolver = WebViewResolver(
+            interceptUrl = Regex(""".*\.(?:m3u8|mp4|mkv|webm|mpd)(?:\?.*)?$""", RegexOption.IGNORE_CASE),
+            additionalUrls = emptyList(),
+            useOkhttp = false,
+            timeout = 15_000L
         )
-        val emitted = mutableSetOf<String>()
 
         for (embedUrl in embeds) {
             if (
@@ -197,47 +157,43 @@ class FilmciabiProvider : MainAPI() {
                 found = true
             }
 
-            val embedBody = runCatching {
-                app.get(embedUrl, referer = data, headers = headers).text
-            }.getOrNull().orEmpty()
+            val intercepted = runCatching {
+                app.get(
+                    embedUrl,
+                    referer = data,
+                    headers = headers,
+                    interceptor = resolver
+                )
+            }.getOrNull()
 
-            if (embedBody.isBlank()) {
-                continue
-            }
-
-            val unpacked = runCatching { getAndUnpack(embedBody) }.getOrNull().orEmpty()
-            val decoded = decodeBase64Text("$embedBody\n$unpacked")
-            val combined = "$embedBody\n$unpacked\n$decoded"
-
-            for (match in mediaRegex.findAll(combined)) {
-                val cleanUrl = match.value
-                    .replace("\\/", "/")
-                    .replace("&amp;", "&")
-                    .trim()
-                    .trimEnd(',', ';', '"', '\'', ')', ']')
-
-                if (isDirectMedia(cleanUrl) && emitted.add(cleanUrl)) {
-                    callback(
-                        newExtractorLink(
-                            source = this.name,
-                            name = "${this.name} Kaynak",
-                            url = cleanUrl,
-                            type = if (cleanUrl.contains(".m3u8", ignoreCase = true)) {
-                                ExtractorLinkType.M3U8
-                            } else {
-                                INFER_TYPE
-                            }
-                        ) {
-                            this.referer = embedUrl
-                            this.headers = mapOf(
-                                "Referer" to embedUrl,
-                                "User-Agent" to headers["User-Agent"].orEmpty()
-                            )
-                            this.quality = Qualities.Unknown.value
+            val streamUrl = intercepted?.url
+            if (
+                !streamUrl.isNullOrBlank() &&
+                streamUrl != embedUrl &&
+                (streamUrl.contains(".m3u8", ignoreCase = true) ||
+                    streamUrl.contains(".mp4", ignoreCase = true) ||
+                    streamUrl.contains(".mpd", ignoreCase = true))
+            ) {
+                callback(
+                    newExtractorLink(
+                        source = this.name,
+                        name = "${this.name} Kaynak",
+                        url = streamUrl,
+                        type = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+                            ExtractorLinkType.M3U8
+                        } else {
+                            INFER_TYPE
                         }
-                    )
-                    found = true
-                }
+                    ) {
+                        this.referer = embedUrl
+                        this.headers = mapOf(
+                            "Referer" to embedUrl,
+                            "User-Agent" to headers["User-Agent"].orEmpty()
+                        )
+                        this.quality = Qualities.Unknown.value
+                    }
+                )
+                found = true
             }
         }
 
