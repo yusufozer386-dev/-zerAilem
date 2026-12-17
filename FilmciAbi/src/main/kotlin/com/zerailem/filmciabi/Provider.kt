@@ -12,6 +12,12 @@ class FilmciabiProvider : MainAPI() {
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
+    private val defaultHeaders = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language" to "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"
+    )
+
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Ana Sayfa",
         "$mainUrl/filmler/" to "Filmler",
@@ -29,7 +35,7 @@ class FilmciabiProvider : MainAPI() {
             "$base/page/$page/"
         }
 
-        val document = app.get(targetUrl, referer = "$mainUrl/").document
+        val document = app.get(targetUrl, referer = "$mainUrl/", headers = defaultHeaders).document
         val items = document.select("div.movie-box, div.film-box, div.movie-card")
             .mapNotNull { it.toSearchResult() }
             .distinctBy { it.url }
@@ -76,7 +82,7 @@ class FilmciabiProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val document = app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/").document
+        val document = app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/", headers = defaultHeaders).document
 
         return document.select("div.movie-box, div.film-box, div.movie-card")
             .mapNotNull { it.toSearchResult() }
@@ -84,7 +90,7 @@ class FilmciabiProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url, referer = "$mainUrl/").document
+        val document = app.get(url, referer = "$mainUrl/", headers = defaultHeaders).document
 
         val title = document.selectFirst("h1.title-border, h1, .film-ismi, .entry-title")
             ?.text()?.trim()?.ifEmpty { null } ?: name
@@ -104,84 +110,104 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
-    private suspend fun extractFromUrl(
-        targetUrl: String,
+    private suspend fun addStreamLink(
+        streamUrl: String,
+        refererUrl: String,
+        label: String,
+        callback: (ExtractorLink) -> Unit
+    ) {
+        val cleaned = streamUrl
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .trim()
+            .trimEnd(',', ';', '"', '\'', ')')
+
+        if (cleaned.isBlank() || !cleaned.startsWith("http")) return
+
+        val isM3u8 = cleaned.contains(".m3u8", ignoreCase = true)
+        callback(
+            newExtractorLink(
+                source = this.name,
+                name = label,
+                url = cleaned,
+                type = if (isM3u8) ExtractorLinkType.M3U8 else INFER_TYPE
+            ) {
+                this.referer = refererUrl
+                this.quality = Qualities.Unknown.value
+            }
+        )
+    }
+
+    private suspend fun scanEmbedPage(
+        embedUrl: String,
         refererUrl: String,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
-        depth: Int = 0
+        visited: MutableSet<String>
     ): Boolean {
-        if (depth > 2) return false
+        if (!visited.add(embedUrl) || visited.size > 8) return false
         var found = false
 
-        val headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        val response = runCatching {
+            app.get(embedUrl, referer = refererUrl, headers = defaultHeaders)
+        }.getOrNull() ?: return false
+
+        val body = response.text
+        val doc = response.document
+
+        // 1. Doğrudan .m3u8 veya .mp4 linkleri
+        val mediaRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
         )
-
-        if (targetUrl.contains(".m3u8", ignoreCase = true) || targetUrl.contains(".mp4", ignoreCase = true)) {
-            callback(
-                newExtractorLink(
-                    this.name,
-                    "${this.name} Kaynak",
-                    targetUrl,
-                    INFER_TYPE
-                ) {
-                    this.referer = refererUrl
-                    this.quality = Qualities.Unknown.value
-                }
-            )
-            return true
-        }
-
-        if (loadExtractor(targetUrl, refererUrl, subtitleCallback, callback)) {
+        for (match in mediaRegex.findAll(body)) {
+            addStreamLink(match.value, embedUrl, "${this.name} Kaynak", callback)
             found = true
         }
 
-        val res = runCatching { app.get(targetUrl, referer = refererUrl, headers = headers) }.getOrNull() ?: return found
-        val body = res.text
+        // 2. JSON / JS içinde file, src, url veya hls geçen alanlar
+        val jsonUrlRegex = Regex(
+            """(?:file|src|url|hls|stream|source)\s*[:=]\s*["'](https?://[^"'\s<>\\]+(?:\.m3u8|\.mp4|playlist|master|stream)[^"'\s<>\\]*)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in jsonUrlRegex.findAll(body)) {
+            val candidate = match.groupValues.getOrNull(1) ?: continue
+            addStreamLink(candidate, embedUrl, "${this.name} Akış", callback)
+            found = true
+        }
 
-        // Doğrudan .m3u8 veya .mp4 bağlantıları
-        Regex("""https?://[^\s"'<>\\)]+\.(?:m3u8|mp4)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-            .findAll(body)
-            .forEach { m ->
-                val streamUrl = m.value.replace("\\/", "/").trimEnd(',', ';')
-                callback(
-                    newExtractorLink(
-                        this.name,
-                        "${this.name} Video",
-                        streamUrl,
-                        INFER_TYPE
-                    ) {
-                        this.referer = targetUrl
-                        this.quality = Qualities.Unknown.value
-                    }
-                )
+        // 3. Yerleşik extractor denemesi
+        if (runCatching { loadExtractor(embedUrl, refererUrl, subtitleCallback, callback) }.getOrDefault(false)) {
+            found = true
+        }
+
+        // 4. İç içe iframe veya player URL'leri varsa onları da tara
+        val nextUrls = linkedSetOf<String>()
+        doc.select("iframe[src], iframe[data-src], source[src], video[src]").forEach { el ->
+            val raw = listOf("data-src", "src")
+                .mapNotNull { attr -> el.attr(attr).trim().ifEmpty { null } }
+                .firstOrNull()
+            fixUrlNull(raw)?.let { nextUrls.add(it) }
+        }
+
+        val embedRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+(?:/embed/|/player/|/e/|player\.php|embed\.php)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in embedRegex.findAll(body)) {
+            val fixed = fixUrlNull(match.value.replace("\\/", "/"))
+            if (fixed != null) nextUrls.add(fixed)
+        }
+
+        for (next in nextUrls) {
+            if (next.contains("facebook.com", ignoreCase = true) ||
+                next.contains("twitter.com", ignoreCase = true) ||
+                next.contains("youtube.com", ignoreCase = true) ||
+                next.contains("google-analytics", ignoreCase = true)
+            ) continue
+
+            if (scanEmbedPage(next, embedUrl, subtitleCallback, callback, visited)) {
                 found = true
-            }
-
-        // İç içe iframe veya player adresleri
-        if (!found) {
-            val nestedUrls = linkedSetOf<String>()
-            res.document.select("iframe[src], iframe[data-src]").forEach { f ->
-                val raw = f.attr("data-src").trim().ifEmpty { f.attr("src").trim() }
-                fixUrlNull(raw)?.let { nestedUrls.add(it) }
-            }
-            Regex("""https?://[^\s"'<>\\)]+(?:embed|player|stream)[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-                .findAll(body)
-                .forEach { m ->
-                    val u = m.value.replace("\\/", "/").trimEnd(',', ';')
-                    fixUrlNull(u)?.let { nestedUrls.add(it) }
-                }
-
-            for (nextUrl in nestedUrls) {
-                if (nextUrl.contains("facebook.com", ignoreCase = true) ||
-                    nextUrl.contains("twitter.com", ignoreCase = true) ||
-                    nextUrl.contains("youtube.com", ignoreCase = true)
-                ) continue
-
-                if (extractFromUrl(nextUrl, targetUrl, subtitleCallback, callback, depth + 1)) {
-                    found = true
-                }
             }
         }
 
@@ -194,45 +220,35 @@ class FilmciabiProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-        )
-        val response = app.get(data, referer = "$mainUrl/", headers = headers)
+        val response = app.get(data, referer = "$mainUrl/", headers = defaultHeaders)
         val document = response.document
+        val htmlText = response.text
+        val visited = mutableSetOf<String>()
         var found = false
 
-        // Oynatıcı kutusu (div.filmalani / div.video-container) ve sayfadaki iframe'ler
-        val iframeUrls = linkedSetOf<String>()
+        val embedCandidates = linkedSetOf<String>()
+
         document.select("div.filmalani iframe, div.video-container iframe, iframe").forEach { frame ->
-            val rawSrc = frame.attr("data-src").trim().ifEmpty { frame.attr("src").trim() }
-            val fixedUrl = fixUrlNull(rawSrc) ?: return@forEach
-            if (fixedUrl.contains("facebook.com", ignoreCase = true) ||
-                fixedUrl.contains("twitter.com", ignoreCase = true) ||
-                fixedUrl.contains("youtube.com", ignoreCase = true)
-            ) return@forEach
-            iframeUrls.add(fixedUrl)
+            val raw = listOf("data-src", "data-url", "data-embed", "src")
+                .mapNotNull { attr -> frame.attr(attr).trim().ifEmpty { null } }
+                .firstOrNull()
+            fixUrlNull(raw)?.let { embedCandidates.add(it) }
         }
 
-        for (embedUrl in iframeUrls) {
-            if (extractFromUrl(embedUrl, data, subtitleCallback, callback, depth = 0)) {
-                found = true
+        Regex("""https?://[^\s"'<>\\)\]]+(?:hotstream|embed|player)[^\s"'<>\\)\]]*""", RegexOption.IGNORE_CASE)
+            .findAll(htmlText)
+            .forEach { match ->
+                val fixed = fixUrlNull(match.value.replace("\\/", "/"))
+                if (fixed != null) embedCandidates.add(fixed)
             }
-        }
 
-        // Eğer doğrudan akış bulunamadıysa, iframe embed URL'sini referer ile oynatıcıya ilet
-        if (!found && iframeUrls.isNotEmpty()) {
-            for (embedUrl in iframeUrls) {
-                callback(
-                    newExtractorLink(
-                        this.name,
-                        "${this.name} Player",
-                        embedUrl,
-                        INFER_TYPE
-                    ) {
-                        this.referer = data
-                        this.quality = Qualities.Unknown.value
-                    }
-                )
+        for (embedUrl in embedCandidates) {
+            if (embedUrl.contains("facebook.com", ignoreCase = true) ||
+                embedUrl.contains("twitter.com", ignoreCase = true) ||
+                embedUrl.contains("youtube.com", ignoreCase = true)
+            ) continue
+
+            if (scanEmbedPage(embedUrl, data, subtitleCallback, callback, visited)) {
                 found = true
             }
         }
