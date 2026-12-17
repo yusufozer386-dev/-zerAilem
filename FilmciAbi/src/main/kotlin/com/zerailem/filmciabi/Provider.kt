@@ -113,7 +113,9 @@ class FilmciabiProvider : MainAPI() {
 
     private fun isValidStream(url: String): Boolean {
         val u = url.lowercase()
-        if (!u.startsWith("http://") && !u.startsWith("https://")) return false
+        if (!u.startsWith("http://") && !u.startsWith("https://")) {
+            return false
+        }
         if (
             u.contains("/embed/") ||
             u.contains("/player/") ||
@@ -129,7 +131,9 @@ class FilmciabiProvider : MainAPI() {
             u.contains(".webp") ||
             u.contains(".gif") ||
             u.contains(".svg")
-        ) return false
+        ) {
+            return false
+        }
 
         return u.contains(".m3u8") ||
             u.contains(".mp4") ||
@@ -152,7 +156,9 @@ class FilmciabiProvider : MainAPI() {
             .trimStart('"', '\'', '[', '(')
             .trimEnd(',', ';', '"', '\'', ']', ')')
 
-        if (!isValidStream(clean)) return false
+        if (!isValidStream(clean)) {
+            return false
+        }
 
         val isHls = clean.contains(".m3u8", ignoreCase = true)
         callback(
@@ -177,8 +183,8 @@ class FilmciabiProvider : MainAPI() {
     private fun extractDecodedStrings(text: String): String {
         val out = StringBuilder()
 
-        // Base64 blokları
-        Regex("""[A-Za-z0-9+/=]{20,}""").findAll(text).forEach { m ->
+        val b64Regex = Regex("[A-Za-z0-9+/=]{20,}")
+        for (m in b64Regex.findAll(text)) {
             runCatching {
                 val decoded = String(Base64.decode(m.value, Base64.DEFAULT), Charsets.UTF_8)
                 if (decoded.contains("http") || decoded.contains(".m3u8") || decoded.contains(".mp4")) {
@@ -187,9 +193,154 @@ class FilmciabiProvider : MainAPI() {
             }
         }
 
-        // Split / join veya tırnak içi parçalardan birleşmiş URL ihtimali
-        Regex("""["'](https?://[^"'\r\n]+)["']""").findAll(text).forEach { m ->
+        val urlQuoteRegex = Regex("[\"'](https?://[^\"'\\r\\n]+)[\"']")
+        for (m in urlQuoteRegex.findAll(text)) {
             out.append('\n').append(m.groupValues[1].replace("\\/", "/"))
         }
 
         return out.toString()
+    }
+
+    private suspend fun resolveEmbed(
+        embedUrl: String,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+        seen: MutableSet<String>
+    ): Boolean {
+        if (!seen.add(embedUrl) || seen.size > 10) {
+            return false
+        }
+        var ok = false
+
+        val res = runCatching {
+            app.get(
+                embedUrl,
+                referer = referer,
+                headers = headers + mapOf("Referer" to referer)
+            )
+        }.getOrNull() ?: return false
+
+        val body = res.text
+        val unpacked = runCatching { getAndUnpack(body) }.getOrNull().orEmpty()
+        val extra = extractDecodedStrings("$body\n$unpacked")
+        val fullScan = "$body\n$unpacked\n$extra"
+
+        val streamRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+\.(?:m3u8|mp4|mkv|webm|mpd)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in streamRegex.findAll(fullScan)) {
+            if (sendStream(match.value, embedUrl, "${this.name} HD", callback)) {
+                ok = true
+            }
+        }
+
+        if (runCatching { loadExtractor(embedUrl, referer, subtitleCallback, callback) }.getOrDefault(false)) {
+            ok = true
+        }
+
+        val children = linkedSetOf<String>()
+        for (el in res.document.select("iframe[src], iframe[data-src], source[src], video[src]")) {
+            val raw = listOf("data-src", "src")
+                .mapNotNull { a -> el.attr(a).trim().ifEmpty { null } }
+                .firstOrNull()
+            fixUrlNull(raw)?.let { children.add(it) }
+        }
+
+        val subEmbedRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+(?:/embed/|/player/|/e/|/v/|player\.php|embed\.php)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in subEmbedRegex.findAll(fullScan)) {
+            fixUrlNull(m.value.replace("\\/", "/"))?.let { children.add(it) }
+        }
+
+        val embedId = embedUrl.substringAfterLast("/").substringBefore("?").trim()
+        if (embedId.isNotEmpty() && embedUrl.contains("hotstream", ignoreCase = true)) {
+            val baseOrigin = embedUrl.substringBefore("/embed/")
+            val endpoints = listOf(
+                "$baseOrigin/ajax/embed",
+                "$baseOrigin/api/source/$embedId",
+                "$baseOrigin/player/index.php?data=$embedId"
+            )
+            for (endpoint in endpoints) {
+                val postText = runCatching {
+                    app.post(
+                        endpoint,
+                        data = mapOf("id" to embedId, "hash" to embedId, "r" to referer),
+                        referer = embedUrl,
+                        headers = headers + mapOf("X-Requested-With" to "XMLHttpRequest")
+                    ).text
+                }.getOrNull().orEmpty()
+
+                for (m in streamRegex.findAll(postText)) {
+                    if (sendStream(m.value, embedUrl, "${this.name} Sunucu", callback)) {
+                        ok = true
+                    }
+                }
+            }
+        }
+
+        for (child in children) {
+            if (
+                child.contains("facebook.com", ignoreCase = true) ||
+                child.contains("twitter.com", ignoreCase = true) ||
+                child.contains("youtube.com", ignoreCase = true) ||
+                child.contains("google-analytics", ignoreCase = true)
+            ) {
+                continue
+            }
+
+            if (resolveEmbed(child, embedUrl, subtitleCallback, callback, seen)) {
+                ok = true
+            }
+        }
+
+        return ok
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val res = app.get(data, referer = "$mainUrl/", headers = headers)
+        val seen = mutableSetOf<String>()
+        var found = false
+
+        val embeds = linkedSetOf<String>()
+
+        for (frame in res.document.select("div.filmalani iframe, div.video-container iframe, iframe")) {
+            val raw = listOf("data-src", "data-url", "data-embed", "src")
+                .mapNotNull { a -> frame.attr(a).trim().ifEmpty { null } }
+                .firstOrNull()
+            fixUrlNull(raw)?.let { embeds.add(it) }
+        }
+
+        val frameRegex = Regex(
+            """https?://[^\s"'<>\\)\]]+(?:hotstream|embed|player)[^\s"'<>\\)\]]*""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in frameRegex.findAll(res.text)) {
+            fixUrlNull(m.value.replace("\\/", "/"))?.let { embeds.add(it) }
+        }
+
+        for (embed in embeds) {
+            if (
+                embed.contains("facebook.com", ignoreCase = true) ||
+                embed.contains("twitter.com", ignoreCase = true) ||
+                embed.contains("youtube.com", ignoreCase = true)
+            ) {
+                continue
+            }
+
+            if (resolveEmbed(embed, data, subtitleCallback, callback, seen)) {
+                found = true
+            }
+        }
+
+        return found
+    }
+}
