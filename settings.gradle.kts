@@ -7,3 +7,4 @@ rootProject.name = "CloudstreamPlugins"
 include(
    ":OrnekSaglayici"
 )
+include(":Filmciabi")
