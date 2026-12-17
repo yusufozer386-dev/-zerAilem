@@ -92,9 +92,9 @@ class AcikSinemaArsiviProvider : OrtakSaglayiciBase() {
             newExtractorLink(
                 source = this.name,
                 name = this.name,
-                url = streamUrl,
-                referer = "$mainUrl/"
+                url = streamUrl
             ) {
+                this.referer = "$mainUrl/"
                 this.quality = Qualities.Unknown.value
             }
         )
@@ -173,9 +173,9 @@ class YusufTvProvider : OrtakSaglayiciBase() {
             newExtractorLink(
                 source = this.name,
                 name = this.name,
-                url = streamUrl,
-                referer = "$mainUrl/"
+                url = streamUrl
             ) {
+                this.referer = "$mainUrl/"
                 this.quality = Qualities.Unknown.value
             }
         )
