@@ -4,7 +4,5 @@ rootProject.name = "CloudstreamPlugins"
 // to the includes below.
 
 // Plugins are included like this
-include(
-   ":OrnekSaglayici"
-)
+
 include(":FilmciAbi")
