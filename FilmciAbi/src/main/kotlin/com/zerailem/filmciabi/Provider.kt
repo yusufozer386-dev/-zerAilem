@@ -1,13 +1,12 @@
 package com.zerailem.filmciabi
 
 import com.lagradost.cloudstream3.*
-import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class FilmciabiProvider : MainAPI() {
-    override var mainUrl = "https://infilmizle.com"
+    override var mainUrl = "https://www.hdfilmcehennemi.nl"
     override var name = "FilmciAbi"
     override var lang = "tr"
     override val hasMainPage = true
@@ -37,7 +36,7 @@ class FilmciabiProvider : MainAPI() {
         }
 
         val doc = app.get(url, referer = "$mainUrl/", headers = headers).document
-        val items = doc.select("div.movie-box, div.film-box, div.movie-card")
+        val items = doc.select("div.movie-box, div.film-box, div.movie-card, div.poster-item, article")
             .mapNotNull { it.toSearchResult() }
             .distinctBy { it.url }
 
@@ -48,16 +47,15 @@ class FilmciabiProvider : MainAPI() {
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val link = this.selectFirst("div.bolum-alt div.film-ismi a[href]")
-            ?: this.selectFirst("div.img a[href]")
-            ?: this.selectFirst("a[href]")
-            ?: return null
-
+        val link = this.selectFirst("a[href]") ?: return null
         val href = fixUrlNull(link.attr("href")) ?: return null
-        val img = this.selectFirst("div.img img") ?: this.selectFirst("img")
+        if (href == "$mainUrl/" || href == mainUrl) return null
 
-        val title = link.text().trim().ifEmpty { null }
+        val img = this.selectFirst("img")
+        val title = this.selectFirst(".film-ismi, .movie-title, .title, h2, h3")
+            ?.text()?.trim()?.ifEmpty { null }
             ?: img?.attr("alt")?.trim()?.ifEmpty { null }
+            ?: link.attr("title")?.trim()?.ifEmpty { null }
             ?: return null
 
         val posterRaw = img?.attr("data-src")?.trim()?.ifEmpty { null }
@@ -65,10 +63,9 @@ class FilmciabiProvider : MainAPI() {
             ?: img?.attr("src")?.trim()?.ifEmpty { null }
         val poster = fixUrlNull(posterRaw)
 
-        val isSeries = href.contains("dizi", ignoreCase = true) ||
+        val isSeries = href.contains("/dizi", ignoreCase = true) ||
             href.contains("-sezon", ignoreCase = true) ||
-            href.contains("-bolum", ignoreCase = true) ||
-            this.selectFirst(".bolum-ust") != null
+            href.contains("-bolum", ignoreCase = true)
 
         return if (isSeries) {
             newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
@@ -85,7 +82,7 @@ class FilmciabiProvider : MainAPI() {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val doc = app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/", headers = headers).document
 
-        return doc.select("div.movie-box, div.film-box, div.movie-card")
+        return doc.select("div.movie-box, div.film-box, div.movie-card, div.poster-item, article")
             .mapNotNull { it.toSearchResult() }
             .distinctBy { it.url }
     }
@@ -93,13 +90,13 @@ class FilmciabiProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse {
         val doc = app.get(url, referer = "$mainUrl/", headers = headers).document
 
-        val title = doc.selectFirst("h1.title-border, h1, .film-ismi, .entry-title")
+        val title = doc.selectFirst("h1, .film-ismi, .entry-title")
             ?.text()?.trim()?.ifEmpty { null } ?: name
 
-        val plot = doc.selectFirst("div#film-aciklama, .ozet, .film-ozet, .description, .entry-content p")
+        val plot = doc.selectFirst("div#film-aciklama, .ozet, .film-ozet, .description, .entry-content p, p")
             ?.text()?.trim()
 
-        val img = doc.selectFirst("div.film-afis img, div.img img, .poster img, img.lazy, img")
+        val img = doc.selectFirst("div.film-afis img, .poster img, img.lazy, img")
         val posterRaw = img?.attr("data-src")?.trim()?.ifEmpty { null }
             ?: img?.attr("data-lazy-src")?.trim()?.ifEmpty { null }
             ?: img?.attr("src")?.trim()?.ifEmpty { null }
@@ -111,29 +108,14 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
-    private fun looksLikeStream(url: String, embedUrl: String): Boolean {
-        if (url.isBlank() || url == embedUrl) return false
+    private fun isDirectPlayable(url: String): Boolean {
         val lower = url.lowercase()
-        if (
-            lower.endsWith(".js") ||
-            lower.endsWith(".css") ||
-            lower.endsWith(".png") ||
-            lower.endsWith(".jpg") ||
-            lower.endsWith(".jpeg") ||
-            lower.endsWith(".webp") ||
-            lower.endsWith(".gif") ||
-            lower.endsWith(".woff") ||
-            lower.endsWith(".woff2")
-        ) return false
-
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         return lower.contains(".m3u8") ||
             lower.contains(".mp4") ||
             lower.contains(".mkv") ||
             lower.contains(".webm") ||
-            lower.contains(".mpd") ||
-            lower.contains("m3u8") ||
-            lower.contains("playlist") ||
-            lower.contains("manifest")
+            lower.contains(".mpd")
     }
 
     override suspend fun loadLinks(
@@ -142,79 +124,60 @@ class FilmciabiProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val pageRes = app.get(data, referer = "$mainUrl/", headers = headers)
-        val pageDoc = pageRes.document
+        val res = app.get(data, referer = "$mainUrl/", headers = headers)
+        val doc = res.document
         var found = false
 
-        val embeds = linkedSetOf<String>()
-        for (frame in pageDoc.select("div.filmalani iframe, div.video-container iframe, iframe")) {
-            val raw = listOf("data-src", "data-url", "data-embed", "src")
-                .mapNotNull { attr -> frame.attr(attr).trim().ifEmpty { null } }
+        val candidates = linkedSetOf<String>()
+
+        doc.select("iframe[src], iframe[data-src], iframe[data-url], source[src], video[src]").forEach { el ->
+            val raw = listOf("data-src", "data-url", "src")
+                .mapNotNull { attr -> el.attr(attr).trim().ifEmpty { null } }
                 .firstOrNull()
-            fixUrlNull(raw)?.let { embeds.add(it) }
+            fixUrlNull(raw)?.let { candidates.add(it) }
         }
 
-        val frameRegex = Regex(
-            """https?://[^\s"'<>\\)\]]+(?:hotstream|embed|player)[^\s"'<>\\)\]]*""",
-            RegexOption.IGNORE_CASE
-        )
-        for (m in frameRegex.findAll(pageRes.text)) {
-            fixUrlNull(m.value.replace("\\/", "/"))?.let { embeds.add(it) }
-        }
+        Regex("""https?://[^\s"'<>\\)\]]+""", RegexOption.IGNORE_CASE)
+            .findAll(res.text)
+            .forEach { m ->
+                val cleaned = m.value
+                    .replace("\\/", "/")
+                    .replace("&amp;", "&")
+                    .trimEnd(',', ';', '"', '\'', ')', ']')
+                if (isDirectPlayable(cleaned) || cleaned.contains("/embed/", ignoreCase = true) || cleaned.contains("/player/", ignoreCase = true)) {
+                    fixUrlNull(cleaned)?.let { candidates.add(it) }
+                }
+            }
 
-        val resolver = WebViewResolver(
-            interceptUrl = Regex(
-                """.*(?:\.m3u8|\.mp4|\.mkv|\.webm|\.mpd|m3u8|playlist|manifest).*""",
-                RegexOption.IGNORE_CASE
-            ),
-            additionalUrls = emptyList(),
-            useOkhttp = true,
-            timeout = 6_000L
-        )
-
-        for (embedUrl in embeds) {
+        for (target in candidates) {
             if (
-                embedUrl.contains("facebook.com", ignoreCase = true) ||
-                embedUrl.contains("twitter.com", ignoreCase = true) ||
-                embedUrl.contains("youtube.com", ignoreCase = true)
-            ) {
-                continue
-            }
+                target.contains("facebook.com", ignoreCase = true) ||
+                target.contains("twitter.com", ignoreCase = true) ||
+                target.contains("youtube.com", ignoreCase = true)
+            ) continue
 
-            if (runCatching { loadExtractor(embedUrl, data, subtitleCallback, callback) }.getOrDefault(false)) {
-                found = true
-            }
-
-            val intercepted = runCatching {
-                app.get(
-                    embedUrl,
-                    referer = data,
-                    headers = headers,
-                    interceptor = resolver
-                )
-            }.getOrNull()
-
-            val streamUrl = intercepted?.url.orEmpty()
-            if (looksLikeStream(streamUrl, embedUrl)) {
+            if (isDirectPlayable(target)) {
                 callback(
                     newExtractorLink(
                         source = this.name,
                         name = "${this.name} Kaynak",
-                        url = streamUrl,
-                        type = if (streamUrl.contains("m3u8", ignoreCase = true)) {
+                        url = target,
+                        type = if (target.contains(".m3u8", ignoreCase = true)) {
                             ExtractorLinkType.M3U8
                         } else {
                             INFER_TYPE
                         }
                     ) {
-                        this.referer = embedUrl
+                        this.referer = data
                         this.headers = mapOf(
-                            "Referer" to embedUrl,
+                            "Referer" to data,
                             "User-Agent" to headers["User-Agent"].orEmpty()
                         )
                         this.quality = Qualities.Unknown.value
                     }
                 )
+                found = true
+            } else if (runCatching { loadExtractor(target, data, subtitleCallback, callback) }.getOrDefault(false)) {
                 found = true
             }
         }
