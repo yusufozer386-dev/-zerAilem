@@ -35,13 +35,6 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
-    private suspend fun fetchDocument(url: String): Document? {
-        return runCatching {
-            val res = app.get(url, referer = "$mainUrl/", headers = headers)
-            if (res.text.isBlank()) null else res.document
-        }.getOrNull()
-    }
-
     private fun extractCards(doc: Document): List<SearchResponse> {
         val primary = doc.select(
             "div.movie-box, div.film-box, div.movie-card, div.poster-item, div.poster, div.film, article"
@@ -74,11 +67,30 @@ class FilmciabiProvider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val targetUrl = buildPageUrl(request.data, page)
-        var items = fetchDocument(targetUrl)?.let { extractCards(it) }.orEmpty()
+        val url = buildPageUrl(request.data, page)
+        val res = runCatching { app.get(url, referer = "$mainUrl/", headers = headers) }.getOrNull()
+        var items = res?.document?.let { extractCards(it) }.orEmpty()
 
+        var fallbackRes = res
         if (items.isEmpty() && page <= 1 && request.data.trimEnd('/') != mainUrl.trimEnd('/')) {
-            items = fetchDocument("$mainUrl/")?.let { extractCards(it) }.orEmpty()
+            fallbackRes = runCatching {
+                app.get("$mainUrl/", referer = "$mainUrl/", headers = headers)
+            }.getOrNull()
+            items = fallbackRes?.document?.let { extractCards(it) }.orEmpty()
+        }
+
+        if (items.isEmpty()) {
+            val activeRes = fallbackRes ?: res
+            val info = if (activeRes == null) {
+                "İstek hatası (null)"
+            } else {
+                "HTTP ${activeRes.code} | len=${activeRes.text.length}"
+            }
+            val debugItem = newMovieSearchResponse(info, "$mainUrl/", TvType.Movie)
+            return newHomePageResponse(
+                list = listOf(HomePageList(request.name, listOf(debugItem))),
+                hasNext = false
+            )
         }
 
         return newHomePageResponse(
@@ -123,12 +135,17 @@ class FilmciabiProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val doc = fetchDocument("$mainUrl/?s=$encoded") ?: return emptyList()
+        val doc = runCatching {
+            app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/", headers = headers).document
+        }.getOrNull() ?: return emptyList()
         return extractCards(doc)
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val doc = fetchDocument(url)
+        val doc = runCatching {
+            app.get(url, referer = "$mainUrl/", headers = headers).document
+        }.getOrNull()
+
         val title = doc?.selectFirst("h1, .film-ismi, .entry-title")
             ?.text()?.trim()?.ifEmpty { null } ?: name
 
