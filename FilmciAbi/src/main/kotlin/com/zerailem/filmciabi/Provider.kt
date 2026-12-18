@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URI
 import java.net.URLEncoder
 
 class FilmciabiProvider : MainAPI() {
@@ -40,11 +41,28 @@ class FilmciabiProvider : MainAPI() {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
+    private fun slugToTitle(href: String): String? {
+        val path = runCatching { URI(href).path }.getOrNull() ?: return null
+        val segment = path.trim('/').split('/').lastOrNull()?.trim() ?: return null
+        if (segment.isBlank()) return null
+        val cleaned = segment
+            .removeSuffix(".html")
+            .replace(Regex("""-izle(-\d+)?$""", RegexOption.IGNORE_CASE), "")
+            .replace('-', ' ')
+            .replace('_', ' ')
+        val normalized = normalizeTitle(cleaned)
+        if (normalized.length < 2) return null
+        return normalized.split(' ').joinToString(" ") { part ->
+            part.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+        }
+    }
+
     private fun isNavTitle(title: String): Boolean {
         val key = normalizeTitle(title).lowercase()
         return key.length < 2 || key in setOf(
             "anasayfa", "ana sayfa", "home", "filmler", "diziler",
-            "iletisim", "iletişim", "dmca", "giris", "giriş", "uye ol", "üye ol"
+            "iletisim", "iletişim", "dmca", "giris", "giriş", "uye ol", "üye ol",
+            "hdfilmcehennemi", "filmciabi"
         )
     }
 
@@ -56,7 +74,7 @@ class FilmciabiProvider : MainAPI() {
             "/kategori", "/category", "/dil", "/yil", "/etiket", "/tag",
             "/oyuncu", "/actor", "/yonetmen", "/director", "/iletisim",
             "/dmca", "/gizlilik", "/seriler", "/login", "/register",
-            "/wp-", "/cdn-cgi", "/hesap", "/profil", "/page/"
+            "/wp-", "/cdn-cgi", "/hesap", "/profil", "/page/", "/search", "/ara"
         )
         return blockedPaths.any { lower.contains(it) }
     }
@@ -95,6 +113,7 @@ class FilmciabiProvider : MainAPI() {
             ?: link?.attr("title")?.trim()?.ifEmpty { null }
             ?: this.attr("title").trim().ifEmpty { null }
             ?: link?.text()?.trim()?.ifEmpty { null }
+            ?: slugToTitle(href)
             ?: return null
 
         val cleanTitle = normalizeTitle(rawTitle)
@@ -117,17 +136,21 @@ class FilmciabiProvider : MainAPI() {
     }
 
     private fun extractCards(doc: Document): List<SearchResponse> {
-        val scopes = doc.select("main, #content, .content, .container, body").firstOrNull() ?: doc
+        val scopes = listOfNotNull(
+            doc.selectFirst("main, #content, .content, .container"),
+            doc.body()
+        )
 
-        val primary = scopes.select(
-            "div.movie-box, div.film-box, div.movie-card, div.poster-item, div.poster, div.film, div.card, article"
-        ).mapNotNull { it.toCardResponse() }
-            .distinctBy { it.url }
-
-        if (primary.size >= 4) return primary
+        for (scope in scopes) {
+            val primary = scope.select(
+                "div.movie-box, div.film-box, div.movie-card, div.poster-item, div.poster, div.film, div.card, article"
+            ).mapNotNull { it.toCardResponse() }
+                .distinctBy { it.url }
+            if (primary.size >= 4) return primary
+        }
 
         val secondary = linkedMapOf<String, SearchResponse>()
-        scopes.select("a[href]").forEach { a ->
+        doc.select("a[href]").forEach { a ->
             if (a.parents().any { it.tagName() in setOf("header", "nav", "footer") }) return@forEach
 
             val rawHref = a.attr("href").trim()
@@ -137,24 +160,13 @@ class FilmciabiProvider : MainAPI() {
             val href = fixUrlNull(rawHref) ?: return@forEach
             if (!href.startsWith(mainUrl, ignoreCase = true) || isExcludedUrl(href)) return@forEach
 
-            val hasImg = a.selectFirst("img") != null ||
-                a.parent()?.selectFirst("img") != null ||
-                a.parents().take(2).any { it.selectFirst("img") != null }
-
-            val looksLikeContentLink = href.contains("izle", ignoreCase = true) ||
-                href.contains("/film", ignoreCase = true) ||
-                href.contains("/dizi", ignoreCase = true)
-
-            if (!hasImg && !looksLikeContentLink) return@forEach
-
-            val container = a.parent()?.takeIf { it.select("a[href]").size <= 4 } ?: a
-            val response = container.toCardResponse(forcedHref = href) ?: a.toCardResponse(forcedHref = href)
+            val response = a.toCardResponse(forcedHref = href)
             if (response != null && !secondary.containsKey(response.url)) {
                 secondary[response.url] = response
             }
         }
 
-        return if (secondary.isNotEmpty()) secondary.values.toList() else primary
+        return secondary.values.toList()
     }
 
     override suspend fun getMainPage(
@@ -165,27 +177,11 @@ class FilmciabiProvider : MainAPI() {
         val res = runCatching { app.get(url, referer = "$mainUrl/", headers = headers) }.getOrNull()
         var items = res?.document?.let { extractCards(it) }.orEmpty()
 
-        var fallbackRes = res
         if (items.isEmpty() && page <= 1 && request.data.trimEnd('/') != mainUrl.trimEnd('/')) {
-            fallbackRes = runCatching {
+            val fallbackRes = runCatching {
                 app.get("$mainUrl/", referer = "$mainUrl/", headers = headers)
             }.getOrNull()
             items = fallbackRes?.document?.let { extractCards(it) }.orEmpty()
-        }
-
-        if (items.isEmpty()) {
-            val activeRes = fallbackRes ?: res
-            val info = if (activeRes == null) {
-                "İstek hatası (null)"
-            } else {
-                val doc = activeRes.document
-                "HTTP ${activeRes.code} | a=${doc.select("a").size} | img=${doc.select("img").size}"
-            }
-            val debugItem = newMovieSearchResponse(info, "$mainUrl/", TvType.Movie)
-            return newHomePageResponse(
-                list = listOf(HomePageList(request.name, listOf(debugItem))),
-                hasNext = false
-            )
         }
 
         return newHomePageResponse(
@@ -208,7 +204,7 @@ class FilmciabiProvider : MainAPI() {
         }.getOrNull()
 
         val title = doc?.selectFirst("h1, .film-ismi, .entry-title")
-            ?.text()?.trim()?.ifEmpty { null } ?: name
+            ?.text()?.trim()?.ifEmpty { null } ?: slugToTitle(url) ?: name
 
         val plot = doc?.selectFirst("div#film-aciklama, .ozet, .film-ozet, .description, .entry-content p, p")
             ?.text()?.trim()
