@@ -2,6 +2,7 @@ package com.zerailem.filmciabi
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -26,13 +27,22 @@ class FilmciabiProvider : MainAPI() {
 
     private fun buildPageUrl(baseUrl: String, page: Int): String {
         val cleanBase = baseUrl.trimEnd('/')
-        if (cleanBase == mainUrl.trimEnd('/')) {
-            return if (page <= 1) "$mainUrl/" else "$mainUrl/page/$page/"
+        val root = mainUrl.trimEnd('/')
+        return if (cleanBase == root) {
+            if (page <= 1) "$mainUrl/" else "$mainUrl/page/$page/"
+        } else {
+            if (page <= 1) "$cleanBase/" else "$cleanBase/page/$page/"
         }
-        return if (page <= 1) "$cleanBase/" else "$cleanBase/page/$page/"
     }
 
-    private fun extractCards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+    private fun fetchDocument(url: String): Document? {
+        return runCatching {
+            val res = app.get(url, referer = "$mainUrl/", headers = headers)
+            if (res.text.isBlank()) null else res.document
+        }.getOrNull()
+    }
+
+    private fun extractCards(doc: Document): List<SearchResponse> {
         val primary = doc.select(
             "div.movie-box, div.film-box, div.movie-card, div.poster-item, div.poster, div.film, article"
         ).mapNotNull { it.toSearchResult() }
@@ -65,22 +75,15 @@ class FilmciabiProvider : MainAPI() {
         request: MainPageRequest
     ): HomePageResponse {
         val targetUrl = buildPageUrl(request.data, page)
-        var doc = runCatching {
-            app.get(targetUrl, referer = "$mainUrl/", headers = headers).document
-        }.getOrNull()
-
-        var items = doc?.let { extractCards(it) }.orEmpty()
+        var items = fetchDocument(targetUrl)?.let { extractCards(it) }.orEmpty()
 
         if (items.isEmpty() && page <= 1 && request.data.trimEnd('/') != mainUrl.trimEnd('/')) {
-            doc = runCatching {
-                app.get("$mainUrl/", referer = "$mainUrl/", headers = headers).document
-            }.getOrNull()
-            items = doc?.let { extractCards(it) }.orEmpty()
+            items = fetchDocument("$mainUrl/")?.let { extractCards(it) }.orEmpty()
         }
 
         return newHomePageResponse(
             list = listOf(HomePageList(request.name, items)),
-            hasNext = items.isNotEmpty()
+            hasNext = items.size >= 10
         )
     }
 
@@ -120,38 +123,36 @@ class FilmciabiProvider : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val doc = runCatching {
-            app.get("$mainUrl/?s=$encoded", referer = "$mainUrl/", headers = headers).document
-        }.getOrNull() ?: return emptyList()
-
+        val doc = fetchDocument("$mainUrl/?s=$encoded") ?: return emptyList()
         return extractCards(doc)
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val doc = app.get(url, referer = "$mainUrl/", headers = headers).document
-
-        val title = doc.selectFirst("h1, .film-ismi, .entry-title")
+        val doc = fetchDocument(url)
+        val title = doc?.selectFirst("h1, .film-ismi, .entry-title")
             ?.text()?.trim()?.ifEmpty { null } ?: name
 
-        val plot = doc.selectFirst("div#film-aciklama, .ozet, .film-ozet, .description, .entry-content p, p")
+        val plot = doc?.selectFirst("div#film-aciklama, .ozet, .film-ozet, .description, .entry-content p, p")
             ?.text()?.trim()
 
-        val img = doc.selectFirst("div.film-afis img, .poster img, img.lazy, img")
+        val img = doc?.selectFirst("div.film-afis img, .poster img, img.lazy, img")
         val posterRaw = img?.attr("data-src")?.trim()?.ifEmpty { null }
             ?: img?.attr("data-lazy-src")?.trim()?.ifEmpty { null }
             ?: img?.attr("data-original")?.trim()?.ifEmpty { null }
             ?: img?.attr("src")?.trim()?.ifEmpty { null }
         val poster = fixUrlNull(posterRaw)
 
-        val episodeElements = doc.select("a[href*=-bolum], a[href*=-sezon], .bolum-listesi a[href], .episodes a[href]")
-        val episodes = episodeElements.mapNotNull { el ->
-            val epUrl = fixUrlNull(el.attr("href")) ?: return@mapNotNull null
-            if (epUrl == url) return@mapNotNull null
-            val epName = el.text().trim().ifEmpty { "Bölüm" }
-            newEpisode(epUrl) {
-                name = epName
+        val episodes = doc?.select("a[href*=-bolum], a[href*=-sezon], .bolum-listesi a[href], .episodes a[href]")
+            ?.mapNotNull { el ->
+                val epUrl = fixUrlNull(el.attr("href")) ?: return@mapNotNull null
+                if (epUrl == url) return@mapNotNull null
+                val epName = el.text().trim().ifEmpty { "Bölüm" }
+                newEpisode(epUrl) {
+                    this.name = epName
+                }
             }
-        }.distinctBy { it.data }
+            ?.distinctBy { it.data }
+            .orEmpty()
 
         return if (episodes.isNotEmpty() || url.contains("/dizi", ignoreCase = true)) {
             newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
@@ -182,7 +183,7 @@ class FilmciabiProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val res = app.get(data, referer = "$mainUrl/", headers = headers)
+        val res = runCatching { app.get(data, referer = "$mainUrl/", headers = headers) }.getOrNull() ?: return false
         val doc = res.document
         var found = false
 
