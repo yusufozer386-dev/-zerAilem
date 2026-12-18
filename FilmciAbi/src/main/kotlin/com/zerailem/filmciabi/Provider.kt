@@ -40,7 +40,6 @@ class FilmciabiProvider : MainAPI() {
 
         if (primary.isNotEmpty()) return primary
 
-        // Yedek tarama: içinde görsel olan ve ana siteye giden bağlantıları topla
         return doc.select("a[href]")
             .filter { a ->
                 val href = fixUrlNull(a.attr("href")) ?: return@filter false
@@ -72,7 +71,6 @@ class FilmciabiProvider : MainAPI() {
 
         var items = doc?.let { extractCards(it) }.orEmpty()
 
-        // Alt kategori/sayfa boş veya erişilemez dönerse ana sayfadan yedek çek
         if (items.isEmpty() && page <= 1 && request.data.trimEnd('/') != mainUrl.trimEnd('/')) {
             doc = runCatching {
                 app.get("$mainUrl/", referer = "$mainUrl/", headers = headers).document
@@ -145,9 +143,26 @@ class FilmciabiProvider : MainAPI() {
             ?: img?.attr("src")?.trim()?.ifEmpty { null }
         val poster = fixUrlNull(posterRaw)
 
-        return newMovieLoadResponse(title, url, TvType.Movie, url) {
-            this.posterUrl = poster
-            this.plot = plot
+        val episodeElements = doc.select("a[href*=-bolum], a[href*=-sezon], .bolum-listesi a[href], .episodes a[href]")
+        val episodes = episodeElements.mapNotNull { el ->
+            val epUrl = fixUrlNull(el.attr("href")) ?: return@mapNotNull null
+            if (epUrl == url) return@mapNotNull null
+            val epName = el.text().trim().ifEmpty { "Bölüm" }
+            newEpisode(epUrl) {
+                name = epName
+            }
+        }.distinctBy { it.data }
+
+        return if (episodes.isNotEmpty() || url.contains("/dizi", ignoreCase = true)) {
+            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+                this.posterUrl = poster
+                this.plot = plot
+            }
+        } else {
+            newMovieLoadResponse(title, url, TvType.Movie, url) {
+                this.posterUrl = poster
+                this.plot = plot
+            }
         }
     }
 
@@ -173,8 +188,8 @@ class FilmciabiProvider : MainAPI() {
 
         val candidates = linkedSetOf<String>()
 
-        doc.select("iframe[src], iframe[data-src], iframe[data-url], source[src], video[src]").forEach { el ->
-            val raw = listOf("data-src", "data-url", "src")
+        doc.select("iframe[src], iframe[data-src], iframe[data-url], [data-embed], source[src], video[src]").forEach { el ->
+            val raw = listOf("data-embed", "data-src", "data-url", "src")
                 .mapNotNull { attr -> el.attr(attr).trim().ifEmpty { null } }
                 .firstOrNull()
             fixUrlNull(raw)?.let { candidates.add(it) }
