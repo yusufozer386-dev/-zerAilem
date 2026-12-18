@@ -35,6 +35,19 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
+    private fun normalizeTitle(raw: String): String =
+        raw.replace('\u00A0', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun isNavTitle(title: String): Boolean {
+        val key = normalizeTitle(title).lowercase()
+        return key.length < 2 || key in setOf(
+            "anasayfa", "ana sayfa", "home", "filmler", "diziler",
+            "iletisim", "iletişim", "dmca", "giris", "giriş", "uye ol", "üye ol"
+        )
+    }
+
     private fun isExcludedUrl(href: String): Boolean {
         val lower = href.lowercase().trimEnd('/')
         val root = mainUrl.lowercase().trimEnd('/')
@@ -43,7 +56,7 @@ class FilmciabiProvider : MainAPI() {
             "/kategori", "/category", "/dil", "/yil", "/etiket", "/tag",
             "/oyuncu", "/actor", "/yonetmen", "/director", "/iletisim",
             "/dmca", "/gizlilik", "/seriler", "/login", "/register",
-            "/wp-", "/cdn-cgi", "/hesap", "/profil"
+            "/wp-", "/cdn-cgi", "/hesap", "/profil", "/page/"
         )
         return blockedPaths.any { lower.contains(it) }
     }
@@ -75,7 +88,7 @@ class FilmciabiProvider : MainAPI() {
         if (isExcludedUrl(href)) return null
 
         val img = this.selectFirst("img")
-        val title = this.selectFirst(
+        val rawTitle = this.selectFirst(
             ".film-ismi, .movie-title, .poster-title, .title, .name, h2, h3, h4, span.title"
         )?.text()?.trim()?.ifEmpty { null }
             ?: img?.attr("alt")?.trim()?.ifEmpty { null }
@@ -84,14 +97,8 @@ class FilmciabiProvider : MainAPI() {
             ?: link?.text()?.trim()?.ifEmpty { null }
             ?: return null
 
-        val cleanTitle = title.trim()
-        if (
-            cleanTitle.length < 2 ||
-            cleanTitle.equals("anasayfa", ignoreCase = true) ||
-            cleanTitle.equals("ana sayfa", ignoreCase = true) ||
-            cleanTitle.equals("filmler", ignoreCase = true) ||
-            cleanTitle.equals("diziler", ignoreCase = true)
-        ) return null
+        val cleanTitle = normalizeTitle(rawTitle)
+        if (isNavTitle(cleanTitle)) return null
 
         val poster = extractImageUrl(this)
         val isSeries = href.contains("/dizi", ignoreCase = true) ||
@@ -110,7 +117,9 @@ class FilmciabiProvider : MainAPI() {
     }
 
     private fun extractCards(doc: Document): List<SearchResponse> {
-        val primary = doc.select(
+        val scopes = doc.select("main, #content, .content, .container, body").firstOrNull() ?: doc
+
+        val primary = scopes.select(
             "div.movie-box, div.film-box, div.movie-card, div.poster-item, div.poster, div.film, div.card, article"
         ).mapNotNull { it.toCardResponse() }
             .distinctBy { it.url }
@@ -118,7 +127,9 @@ class FilmciabiProvider : MainAPI() {
         if (primary.size >= 4) return primary
 
         val secondary = linkedMapOf<String, SearchResponse>()
-        doc.select("a[href]").forEach { a ->
+        scopes.select("a[href]").forEach { a ->
+            if (a.parents().any { it.tagName() in setOf("header", "nav", "footer") }) return@forEach
+
             val rawHref = a.attr("href").trim()
             if (rawHref.isEmpty() || rawHref.startsWith("#") || rawHref.startsWith("javascript:", ignoreCase = true)) {
                 return@forEach
@@ -167,7 +178,8 @@ class FilmciabiProvider : MainAPI() {
             val info = if (activeRes == null) {
                 "İstek hatası (null)"
             } else {
-                "HTTP ${activeRes.code} | len=${activeRes.text.length}"
+                val doc = activeRes.document
+                "HTTP ${activeRes.code} | a=${doc.select("a").size} | img=${doc.select("img").size}"
             }
             val debugItem = newMovieSearchResponse(info, "$mainUrl/", TvType.Movie)
             return newHomePageResponse(
