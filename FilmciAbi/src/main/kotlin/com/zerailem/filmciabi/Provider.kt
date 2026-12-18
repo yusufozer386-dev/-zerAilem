@@ -35,7 +35,7 @@ class FilmciabiProvider : MainAPI() {
         }
     }
 
-    private fun fetchDocument(url: String): Document? {
+    private suspend fun fetchDocument(url: String): Document? {
         return runCatching {
             val res = app.get(url, referer = "$mainUrl/", headers = headers)
             if (res.text.isBlank()) null else res.document
