@@ -36,33 +36,37 @@ class FilmciabiProvider : MainAPI() {
     }
 
     private fun isExcludedUrl(href: String): Boolean {
-        val lower = href.lowercase()
+        val lower = href.lowercase().trimEnd('/')
         val root = mainUrl.lowercase().trimEnd('/')
-        if (lower.trimEnd('/') == root) return true
+        if (lower == root || lower == "$root/filmler" || lower == "$root/diziler") return true
         val blockedPaths = listOf(
             "/kategori", "/category", "/dil", "/yil", "/etiket", "/tag",
             "/oyuncu", "/actor", "/yonetmen", "/director", "/iletisim",
-            "/dmca", "/gizlilik", "/seriler", "/filmler", "/diziler",
-            "/login", "/register", "/wp-", "/cdn-cgi"
+            "/dmca", "/gizlilik", "/seriler", "/login", "/register",
+            "/wp-", "/cdn-cgi", "/hesap", "/profil"
         )
         return blockedPaths.any { lower.contains(it) }
     }
 
     private fun extractImageUrl(element: Element): String? {
-        val img = element.selectFirst("img") ?: return null
-        val attrs = listOf("data-src", "data-lazy-src", "data-original", "data-bg", "src")
-        for (attr in attrs) {
-            val raw = img.attr(attr).trim()
-            if (raw.isNotEmpty() && !raw.startsWith("data:image", ignoreCase = true)) {
-                return fixUrlNull(raw)
+        val img = element.selectFirst("img")
+        if (img != null) {
+            val attrs = listOf("data-src", "data-lazy-src", "data-original", "data-bg", "src")
+            for (attr in attrs) {
+                val raw = img.attr(attr).trim()
+                if (raw.isNotEmpty() && !raw.startsWith("data:image", ignoreCase = true)) {
+                    return fixUrlNull(raw)
+                }
+            }
+            val srcset = img.attr("srcset").trim()
+            if (srcset.isNotEmpty()) {
+                val firstUrl = srcset.split(",").firstOrNull()?.trim()?.split(" ")?.firstOrNull()
+                return fixUrlNull(firstUrl)
             }
         }
-        val srcset = img.attr("srcset").trim()
-        if (srcset.isNotEmpty()) {
-            val firstUrl = srcset.split(",").firstOrNull()?.trim()?.split(" ")?.firstOrNull()
-            return fixUrlNull(firstUrl)
-        }
-        return null
+        val style = element.attr("style")
+        val bgMatch = Regex("""url\(['"]?(.*?)['"]?\)""", RegexOption.IGNORE_CASE).find(style)
+        return bgMatch?.groupValues?.getOrNull(1)?.let { fixUrlNull(it) }
     }
 
     private fun Element.toCardResponse(forcedHref: String? = null): SearchResponse? {
@@ -80,7 +84,14 @@ class FilmciabiProvider : MainAPI() {
             ?: link?.text()?.trim()?.ifEmpty { null }
             ?: return null
 
-        if (title.length < 2) return null
+        val cleanTitle = title.trim()
+        if (
+            cleanTitle.length < 2 ||
+            cleanTitle.equals("anasayfa", ignoreCase = true) ||
+            cleanTitle.equals("ana sayfa", ignoreCase = true) ||
+            cleanTitle.equals("filmler", ignoreCase = true) ||
+            cleanTitle.equals("diziler", ignoreCase = true)
+        ) return null
 
         val poster = extractImageUrl(this)
         val isSeries = href.contains("/dizi", ignoreCase = true) ||
@@ -88,11 +99,11 @@ class FilmciabiProvider : MainAPI() {
             href.contains("-bolum", ignoreCase = true)
 
         return if (isSeries) {
-            newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+            newTvSeriesSearchResponse(cleanTitle, href, TvType.TvSeries) {
                 this.posterUrl = poster
             }
         } else {
-            newMovieSearchResponse(title, href, TvType.Movie) {
+            newMovieSearchResponse(cleanTitle, href, TvType.Movie) {
                 this.posterUrl = poster
             }
         }
@@ -119,7 +130,11 @@ class FilmciabiProvider : MainAPI() {
                 a.parent()?.selectFirst("img") != null ||
                 a.parents().take(2).any { it.selectFirst("img") != null }
 
-            if (!hasImg) return@forEach
+            val looksLikeContentLink = href.contains("izle", ignoreCase = true) ||
+                href.contains("/film", ignoreCase = true) ||
+                href.contains("/dizi", ignoreCase = true)
+
+            if (!hasImg && !looksLikeContentLink) return@forEach
 
             val container = a.parent()?.takeIf { it.select("a[href]").size <= 4 } ?: a
             val response = container.toCardResponse(forcedHref = href) ?: a.toCardResponse(forcedHref = href)
