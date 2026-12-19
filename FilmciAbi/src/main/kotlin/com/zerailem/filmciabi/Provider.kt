@@ -1,10 +1,10 @@
-package com.example.hdfilmcehennemi
+package com.zerailem.filmciabi
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
-class HDFilmCehennemiProvider : MainAPI() {
+class FilmciabiProvider : MainAPI() {
     override var mainUrl = "https://www.hdfilmcehennemi.ws"
     override var name = "HDFilmCehennemi"
     override val hasMainPage = true
