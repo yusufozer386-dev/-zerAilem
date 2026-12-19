@@ -6,7 +6,7 @@ import org.jsoup.nodes.Element
 
 class FilmciabiProvider : MainAPI() {
     override var mainUrl = "https://www.hdfilmcehennemi.ws"
-    override var name = "HDFilmCehennemi"
+    override var name = "FilmciAbi"
     override val hasMainPage = true
     override var lang = "tr"
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
@@ -24,7 +24,9 @@ class FilmciabiProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
-        val doc = app.get(targetUrl, headers = defaultHeaders, referer = "$mainUrl/").document
+        val doc = runCatching {
+            app.get(targetUrl, headers = defaultHeaders, referer = "$mainUrl/").document
+        }.getOrNull() ?: return newHomePageResponse(request.name, emptyList(), hasNext = false)
 
         val cards = doc.select("TODO_KART_SECICISI")
         val items = cards.mapNotNull { it.toSearchResponse() }
@@ -60,6 +62,7 @@ class FilmciabiProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse {
         val doc = app.get(url, headers = defaultHeaders, referer = "$mainUrl/").document
         val title = doc.selectFirst("TODO_BASLIK_SECICISI")?.text()?.trim()
+            ?.ifBlank { null }
             ?: doc.title().substringBefore(" izle").trim()
         val posterUrl = resolvePosterUrl(doc.selectFirst("TODO_DETAY_AFIS_SECICISI"))
         val plot = doc.selectFirst("TODO_OZET_SECICISI")?.text()?.trim()
@@ -92,15 +95,19 @@ class FilmciabiProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data, headers = defaultHeaders, referer = "$mainUrl/").document
-        var foundAny = false
+        val doc = runCatching {
+            app.get(data, headers = defaultHeaders, referer = "$mainUrl/").document
+        }.getOrNull() ?: return false
 
+        var foundAny = false
         val embedUrls = mutableSetOf<String>()
+
         doc.select("iframe[src], iframe[data-src], [data-embed], [data-src]").forEach { el ->
-            val raw = el.attr("data-src").ifBlank {
-                el.attr("data-embed").ifBlank { el.attr("src") }
-            }
-            if (raw.isNotBlank() && !raw.startsWith("about:blank")) {
+            val raw = el.attr("data-src")
+                .ifBlank { el.attr("data-embed") }
+                .ifBlank { el.attr("src") }
+                .trim()
+            if (raw.isNotBlank() && !raw.startsWith("about:blank", ignoreCase = true)) {
                 embedUrls += fixUrl(raw)
             }
         }
