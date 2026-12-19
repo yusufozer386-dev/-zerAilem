@@ -45,24 +45,38 @@ class FilmciabiProvider : MainAPI() {
 
         val doc = candidateUrls.firstNotNullOfOrNull { url ->
             runCatching {
-                val res = app.get(url, headers = defaultHeaders, referer = "$mainUrl/")
-                if (res.code in 200..299) res.document else null
+                val res = app.get(
+                    url,
+                    headers = defaultHeaders,
+                    referer = "$mainUrl/",
+                    allowRedirects = true
+                )
+                if (res.code in 200..299 && res.text.length > 1000) res.document else null
             }.getOrNull()
         } ?: return newHomePageResponse(request.name, emptyList(), hasNext = false)
 
         val matchedCards = cardSelectors
             .asSequence()
             .map { selector -> doc.select(selector) }
-            .firstOrNull { it.isNotEmpty() }
+            .firstOrNull { elements -> elements.any { it.selectFirst("a[href]") != null } }
             .orEmpty()
 
-        val items = matchedCards
-            .mapNotNull { it.toSearchResponse() }
-            .distinctBy { it.url }
+        val items = if (matchedCards.isNotEmpty()) {
+            matchedCards.mapNotNull { it.toSearchResponse() }
+        } else {
+            doc.select("a[href]")
+                .filter { a ->
+                    val href = a.attr("href")
+                    href.contains("/film", ignoreCase = true) ||
+                        href.contains("/dizi", ignoreCase = true) ||
+                        href.contains("-izle", ignoreCase = true)
+                }
+                .mapNotNull { it.parent()?.toSearchResponse() ?: it.toSearchResponse() }
+        }.distinctBy { it.url }
 
         return newHomePageResponse(request.name, items, hasNext = items.isNotEmpty())
     }
-    
+
     private fun Element.toSearchResponse(): SearchResponse? {
         val linkEl = selectFirst("a[href]") ?: return null
         val href = fixUrl(linkEl.attr("href"))
@@ -89,19 +103,29 @@ class FilmciabiProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val doc = app.get(url, headers = defaultHeaders, referer = "$mainUrl/").document
-        val title = doc.selectFirst("TODO_BASLIK_SECICISI")?.text()?.trim()
-            ?.ifBlank { null }
-            ?: doc.title().substringBefore(" izle").trim()
-        val posterUrl = resolvePosterUrl(doc.selectFirst("TODO_DETAY_AFIS_SECICISI"))
-        val plot = doc.selectFirst("TODO_OZET_SECICISI")?.text()?.trim()
+        val doc = runCatching {
+            app.get(url, headers = defaultHeaders, referer = "$mainUrl/", allowRedirects = true).document
+        }.getOrNull()
 
-        val episodes = doc.select("TODO_BOLUM_SECICISI").mapNotNull { ep ->
-            val epHref = ep.attr("href").takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: return@mapNotNull null
-            newEpisode(epHref) {
-                name = ep.text().trim().ifBlank { "Bölüm" }
+        val title = doc?.selectFirst("h1, .title, .film-title, .movie-title")?.text()?.trim()
+            ?.ifBlank { null }
+            ?: doc?.title()?.substringBefore(" izle")?.trim()?.ifBlank { null }
+            ?: name
+
+        val posterUrl = resolvePosterUrl(
+            doc?.selectFirst(".poster img, .afis img, .detail-poster img, img[itemprop='image']")
+        )
+        val plot = doc?.selectFirst(".ozet, .plot, .description, [itemprop='description']")?.text()?.trim()
+
+        val episodes = doc?.select("a[href*='bolum'], a[href*='sezon'], .episodes a, .bolumler a")
+            ?.mapNotNull { ep ->
+                val epHref = ep.attr("href").takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: return@mapNotNull null
+                newEpisode(epHref) {
+                    this.name = ep.text().trim().ifBlank { "Bölüm" }
+                }
             }
-        }
+            ?.distinctBy { it.data }
+            .orEmpty()
 
         return if (episodes.isNotEmpty()) {
             newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
@@ -125,7 +149,7 @@ class FilmciabiProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val doc = runCatching {
-            app.get(data, headers = defaultHeaders, referer = "$mainUrl/").document
+            app.get(data, headers = defaultHeaders, referer = "$mainUrl/", allowRedirects = true).document
         }.getOrNull() ?: return false
 
         var foundAny = false
