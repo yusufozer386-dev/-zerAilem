@@ -1,0 +1,20 @@
+{
+    "fileHash": "sha256-03371a795047b8f9d567c7c6507dc0e6b52fd626348cc49eae4060d78cf32918",
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/yusufozer386-dev/-zerAilem",
+    "fileSize": 15272,
+    "status": 1,
+    "language": "tr",
+    "authors": [
+        "yusufozer386-dev"
+    ],
+    "tvTypes": [
+        "Movie",
+        "TvSeries"
+    ],
+    "version": 2,
+    "internalName": "FilmciAbi",
+    "description": "FilmciAbi sa\u011flay\u0131c\u0131 eklentisi",
+    "url": "https://raw.githubusercontent.com/yusufozer386-dev/-zerAilem/builds/FilmciAbi.cs3",
+    "name": "FilmciAbi"
+}
