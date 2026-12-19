@@ -13,7 +13,8 @@ class FilmciabiProvider : MainAPI() {
 
     private val defaultHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0",
-        "Referer" to "$mainUrl/"
+        "Referer" to "$mainUrl/",
+        "Accept-Language" to "tr-TR,tr;q=0.9,en;q=0.8"
     )
 
     override val mainPage = mainPageOf(
@@ -22,18 +23,46 @@ class FilmciabiProvider : MainAPI() {
         "$mainUrl/diziler/" to "Diziler"
     )
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
-        val doc = runCatching {
-            app.get(targetUrl, headers = defaultHeaders, referer = "$mainUrl/").document
-        }.getOrNull() ?: return newHomePageResponse(request.name, emptyList(), hasNext = false)
+    private val cardSelectors = listOf(
+        "div.poster-card",
+        "div.film-box",
+        "div.movie-box",
+        "div.item",
+        "article.post",
+        "article",
+        "[class*='poster']",
+        "[class*='movie']",
+        "[class*='film']"
+    )
 
-        val cards = doc.select("TODO_KART_SECICISI")
-        val items = cards.mapNotNull { it.toSearchResponse() }
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val base = request.data.trimEnd('/')
+        val candidateUrls = if (page <= 1) {
+            listOf("$base/", base)
+        } else {
+            listOf("$base/page/$page/", "$base/sayfa/$page/")
+        }
+
+        val doc = candidateUrls.firstNotNullOfOrNull { url ->
+            runCatching {
+                val res = app.get(url, headers = defaultHeaders, referer = "$mainUrl/")
+                if (res.code in 200..299) res.document else null
+            }.getOrNull()
+        } ?: return newHomePageResponse(request.name, emptyList(), hasNext = false)
+
+        val matchedCards = cardSelectors
+            .asSequence()
+            .map { selector -> doc.select(selector) }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+
+        val items = matchedCards
+            .mapNotNull { it.toSearchResponse() }
+            .distinctBy { it.url }
 
         return newHomePageResponse(request.name, items, hasNext = items.isNotEmpty())
     }
-
+    
     private fun Element.toSearchResponse(): SearchResponse? {
         val linkEl = selectFirst("a[href]") ?: return null
         val href = fixUrl(linkEl.attr("href"))
