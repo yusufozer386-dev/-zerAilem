@@ -5,7 +5,7 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
 
 class HDFilmCehennemiProvider : MainAPI() {
-    override var mainUrl = "https://www.hdfilmcehennemi.ws" // HTML'deki güncel domain ile eşleyin
+    override var mainUrl = "https://www.hdfilmcehennemi.ws"
     override var name = "HDFilmCehennemi"
     override val hasMainPage = true
     override var lang = "tr"
@@ -26,7 +26,6 @@ class HDFilmCehennemiProvider : MainAPI() {
         val targetUrl = if (page <= 1) request.data else "${request.data.trimEnd('/')}/page/$page/"
         val doc = app.get(targetUrl, headers = defaultHeaders, referer = "$mainUrl/").document
 
-        // HTML'deki gerçek film/dizi kart seçicisini girin
         val cards = doc.select("TODO_KART_SECICISI")
         val items = cards.mapNotNull { it.toSearchResponse() }
 
@@ -47,11 +46,13 @@ class HDFilmCehennemiProvider : MainAPI() {
 
         return if (isSeries) {
             newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
-                posterUrl?.let { addPoster(it, defaultHeaders) }
+                this.posterUrl = posterUrl
+                this.posterHeaders = defaultHeaders
             }
         } else {
             newMovieSearchResponse(title, href, TvType.Movie) {
-                posterUrl?.let { addPoster(it, defaultHeaders) }
+                this.posterUrl = posterUrl
+                this.posterHeaders = defaultHeaders
             }
         }
     }
@@ -63,7 +64,6 @@ class HDFilmCehennemiProvider : MainAPI() {
         val posterUrl = resolvePosterUrl(doc.selectFirst("TODO_DETAY_AFIS_SECICISI"))
         val plot = doc.selectFirst("TODO_OZET_SECICISI")?.text()?.trim()
 
-        // Dizi ise bölüm/sezon bağlantıları, film ise sayfanın kendisi
         val episodes = doc.select("TODO_BOLUM_SECICISI").mapNotNull { ep ->
             val epHref = ep.attr("href").takeIf { it.isNotBlank() }?.let { fixUrl(it) } ?: return@mapNotNull null
             newEpisode(epHref) {
@@ -73,12 +73,14 @@ class HDFilmCehennemiProvider : MainAPI() {
 
         return if (episodes.isNotEmpty()) {
             newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
-                posterUrl?.let { addPoster(it, defaultHeaders) }
+                this.posterUrl = posterUrl
+                this.posterHeaders = defaultHeaders
                 this.plot = plot
             }
         } else {
             newMovieLoadResponse(title, url, TvType.Movie, url) {
-                posterUrl?.let { addPoster(it, defaultHeaders) }
+                this.posterUrl = posterUrl
+                this.posterHeaders = defaultHeaders
                 this.plot = plot
             }
         }
@@ -93,7 +95,6 @@ class HDFilmCehennemiProvider : MainAPI() {
         val doc = app.get(data, headers = defaultHeaders, referer = "$mainUrl/").document
         var foundAny = false
 
-        // 1) Doğrudan iframe / embed kaynakları
         val embedUrls = mutableSetOf<String>()
         doc.select("iframe[src], iframe[data-src], [data-embed], [data-src]").forEach { el ->
             val raw = el.attr("data-src").ifBlank {
@@ -104,7 +105,6 @@ class HDFilmCehennemiProvider : MainAPI() {
             }
         }
 
-        // 2) Sayfa içi JSON / AJAX kaynak uçları varsa HTML'deki desene göre ekleyin
         embedUrls.forEach { embedUrl ->
             loadExtractor(embedUrl, data, subtitleCallback) { link ->
                 foundAny = true
